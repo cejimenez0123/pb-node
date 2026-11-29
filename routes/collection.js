@@ -4,6 +4,8 @@ const { createLocation } = require('../utils/locationUtil');
 const indexNames = require('../utils/indexNames');
 const client = require('../utils/algoliaClient');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles');
+const optionalAuth = require('../middleware/optionalAuth');
+const optionalAuthMiddleware = require('../middleware/optionalAuthMiddleware');
 const router = express.Router()
 const RECENCY_WEIGHT = 0.8;
 const APPROVAL_WEIGHT = 0.2;
@@ -3506,72 +3508,81 @@ objectID:data.id
         res.json({error})
     }
     })
-
-router.get("/:id/feed", authMiddleware, async (req, res) => {
+router.get("/:id/feed", optionalAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const profileId = req.user?.profiles?.[0]?.id;
 
-    if (!profileId) {
-      return res.status(401).json({
-        error: "Profile not found.",
-      });
-    }
 
-    const parsedSkip = Number.parseInt(req.query.skip, 10);
+
+    const skip = Math.max(
+      0,
+      Number.parseInt(req.query.skip, 10) || 0
+    );
+
     const parsedTake = Number.parseInt(req.query.take, 10);
-
-    const skip = Number.isFinite(parsedSkip)
-      ? Math.max(0, parsedSkip)
-      : 0;
-
     const take = Number.isFinite(parsedTake)
       ? Math.min(Math.max(parsedTake, 1), 50)
       : 12;
 
     // --------------------------------------------------
-    // 1. Verify that this is the user's Home collection.
+    // 1. Fetch the requested collection
     // --------------------------------------------------
 
-    const homeRelationship =
-      await prisma.profileToCollection.findFirst({
-        where: {
-          profileId,
-          collectionId: id,
-          type: "home",
-        },
-        select: {
-          id: true,
-        },
-      });
-
-    if (!homeRelationship) {
-      return res.status(403).json({
-        error: "You cannot access this Home feed.",
-      });
-    }
-
-    const home = await prisma.collection.findUnique({
+    const rootCollection = await prisma.collection.findUnique({
       where: { id },
-      select: {
-        id: true,
+      include: {
+        roles: {
+          where: { approved: true },
+          select: {
+            profileId: true,
+            role: true,
+          },
+        },
       },
     });
 
-    if (!home) {
+    if (!rootCollection) {
       return res.status(404).json({
-        error: "Home collection not found.",
+        error: "Collection not found.",
+      });
+    }
+const canViewCollection = (collection) => {
+  if (!collection) return false;
+
+  // Ownership
+  if (profileId && collection.profileId === profileId) {
+    return true;
+  }
+
+  // Approved membership
+  if (
+    profileId &&
+    collection.roles?.some(
+      (entry) => entry.profileId === profileId
+    )
+  ) {
+    return true;
+  }
+
+  // Public collections
+  return collection.isPrivate !== true;
+};
+
+    if (!canViewCollection(rootCollection)) {
+      return res.status(403).json({
+        error: "You cannot access this collection.",
       });
     }
 
     // --------------------------------------------------
-    // 2. Collect all nested collection IDs.
+    // 2. Find all nested collection IDs
     // --------------------------------------------------
 
     const visited = new Set([id]);
     let frontier = [id];
 
-    while (frontier.length > 0) {
+    while (frontier.length) {
       const relationships =
         await prisma.collectionToCollection.findMany({
           where: {
@@ -3589,9 +3600,7 @@ router.get("/:id/feed", authMiddleware, async (req, res) => {
       for (const relationship of relationships) {
         const childId = relationship.childCollectionId;
 
-        if (!childId || visited.has(childId)) {
-          continue;
-        }
+        if (!childId || visited.has(childId)) continue;
 
         visited.add(childId);
         nextFrontier.push(childId);
@@ -3601,50 +3610,43 @@ router.get("/:id/feed", authMiddleware, async (req, res) => {
     }
 
     // --------------------------------------------------
-    // 3. Fetch all nested collections.
+    // 3. Fetch root + nested collections
     // --------------------------------------------------
 
-    const collectionIds = [...visited].filter(
-      (collectionId) => collectionId !== id
-    );
-
-    const collections = collectionIds.length
-      ? await prisma.collection.findMany({
-          where: {
-            id: {
-              in: collectionIds,
-            },
+    const collections = await prisma.collection.findMany({
+      where: {
+        id: {
+          in: [...visited],
+        },
+      },
+      include: {
+        roles: {
+          where: { approved: true },
+          select: {
+            profileId: true,
+            role: true,
           },
+        },
+        storyIdList: {
           include: {
-            profile: true,
-
-            roles: {
+            story: {
               include: {
-                profile: true,
-              },
-            },
-
-            childCollections: {
-              include: {
-                childCollection: true,
-              },
-            },
-
-            storyIdList: {
-              include: {
-                story: {
-                  include: {
-                    author: true,
+                author: {
+                  select: {
+                    id: true,
+                    username: true,
+                    profilePic: true,
                   },
                 },
               },
             },
           },
-        })
-      : [];
+        },
+      },
+    });
 
     // --------------------------------------------------
-    // 4. Build a unified feed.
+    // 4. Build feed
     // --------------------------------------------------
 
     const feed = [];
@@ -3652,93 +3654,72 @@ router.get("/:id/feed", authMiddleware, async (req, res) => {
     const seenStories = new Set();
 
     for (const collection of collections) {
+      if (!canViewCollection(collection)) continue;
+
+      // Add nested collections, but not the root itself.
       if (
-        !collection?.id ||
-        seenCollections.has(collection.id)
+        collection.id !== id &&
+        !seenCollections.has(collection.id)
       ) {
-        continue;
+        seenCollections.add(collection.id);
+
+        const type = String(collection.type || "").toLowerCase();
+
+        const kind =
+          type === "book"
+            ? "book"
+            : ["library", "archive"].includes(type)
+              ? "collection"
+              : "room";
+
+        feed.push({
+          kind,
+          content: collection,
+          updated: collection.updated || collection.created || null,
+        });
       }
 
-      seenCollections.add(collection.id);
-
-      const collectionType = String(
-        collection.type || ""
-      ).toLowerCase();
-
-      const kind =
-        collectionType === "book"
-          ? "book"
-          : ["library", "archive"].includes(collectionType)
-            ? "collection"
-            : "room";
-
-      feed.push({
-        kind,
-        content: collection,
-        updated:
-          collection.updated ||
-          collection.created ||
-          null,
-      });
-
-      // Stories belonging to this collection.
+      // Add stories from both root and nested collections.
       for (const relationship of collection.storyIdList || []) {
         const story = relationship?.story;
 
-        if (!story?.id || seenStories.has(story.id)) {
-          continue;
-        }
+        if (!story?.id || seenStories.has(story.id)) continue;
 
-        // Never expose another author's private story.
-        if (
-          story.isPrivate &&
-          story.authorId !== profileId
-        ) {
-          continue;
-        }
-
+      if (story.isPrivate && (!profileId || story.authorId !== profileId)) {
+  continue;
+}
         seenStories.add(story.id);
 
         feed.push({
           kind: "page",
           content: story,
-          updated:
-            story.updated ||
-            story.created ||
-            null,
+          updated: story.updated || story.created || null,
           sourceCollectionId: collection.id,
         });
       }
     }
 
     // --------------------------------------------------
-    // 5. Sort the combined feed chronologically.
+    // 5. Chronological sorting
     // --------------------------------------------------
 
     feed.sort((a, b) => {
       const aDate = new Date(a.updated || 0).getTime();
       const bDate = new Date(b.updated || 0).getTime();
 
-      if (bDate !== aDate) {
-        return bDate - aDate;
-      }
+      if (bDate !== aDate) return bDate - aDate;
 
-      const aId = a.content?.id || "";
-      const bId = b.content?.id || "";
-
-      return aId.localeCompare(bId);
+      return String(a.content?.id || "").localeCompare(
+        String(b.content?.id || "")
+      );
     });
 
     // --------------------------------------------------
-    // 6. Paginate after sorting.
+    // 6. Pagination
     // --------------------------------------------------
 
     const totalCount = feed.length;
-
-    const items = feed.slice(
-      skip,
-      skip + take
-    );
+    const items = feed.slice(skip, skip + take);
 
     return res.status(200).json({
       items,
@@ -3749,10 +3730,12 @@ router.get("/:id/feed", authMiddleware, async (req, res) => {
     });
 
   } catch (error) {
-    console.error(
-      "GET COLLECTION FEED ERROR:",
-      error
-    );
+    console.error("GET COLLECTION FEED ERROR:", {
+      message: error.message,
+      code: error.code,
+      meta: error.meta,
+      stack: error.stack,
+    });
 
     return res.status(500).json({
       error: "Unable to load collection feed.",
