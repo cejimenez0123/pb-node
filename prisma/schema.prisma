@@ -19,6 +19,7 @@ model User {
   subscription      SubscriptionLevel @default(basic)
   password          String?
   igHandle           String?
+  devices DeviceToken[]
   referredBy        Referral?         @relation(name: "ReferredByUser", fields: [referredById], references: [id], onDelete: NoAction, onUpdate: NoAction)
   referredById      String?           @db.ObjectId
   referralUses      ReferralUse[]
@@ -364,16 +365,48 @@ model RoleToStory {
   @@unique([profileId, storyId])
 }
 
-model DeviceToken {
-  id        String  @id @default(auto()) @map("_id") @db.ObjectId
-  profileId String  @db.ObjectId
-  profile   Profile @relation(fields: [profileId], references: [id])
 
-  token    String   @unique
-  platform Platform @default(ios)
-
-  createdAt DateTime @default(now())
+enum DeviceNotificationSlot {
+  MORNING
+  MIDDAY
+  AFTERNOON
 }
+
+
+model DeviceToken {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+
+  // A device can register before the person has an account.
+  userId    String?  @db.ObjectId
+  user      User?    @relation(fields: [userId], references: [id])
+
+  // A device can exist before the user creates a profile.
+  profileId String?  @db.ObjectId
+  profile   Profile? @relation(fields: [profileId], references: [id])
+
+  token     String   @unique
+  platform  Platform @default(ios)
+
+  // The original registration time determines the reminder slot.
+  createdAt DateTime @default(now())
+
+  // The device's assigned daily onboarding reminder.
+  notificationSlot NotificationSlot @default(MORNING)
+
+  // Prevents more than one onboarding notification per device per day.
+  lastOnboardingNotifiedAt DateTime?
+}
+
+enum NotificationSlot {
+  MORNING
+  MIDDAY
+  AFTERNOON
+  EVENING
+  NIGHT
+  
+}
+
+
 
 enum Role {
   owner

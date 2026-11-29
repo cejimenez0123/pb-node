@@ -3,32 +3,6 @@ const sendEventNewsletterEmail = require('../newsletter/sendEventNewsletterEmail
 const fetchEvents = require('../newsletter/fetchEvents');
 const { PrismaClient } = require('@prisma/client');
 
-// jest.mock('node-cron');  // Mock node-cron to control cron jobs
-// jest.mock('../newsletter/sendEventNewsletterEmail');
-// jest.mock('../newsletter/fetchEvents');
-
-// jest.mock('@prisma/client', () => {
-//   return {
-//     PrismaClient: jest.fn().mockImplementation(() => ({
-//       user: {
-//         findMany: jest.fn(),
-//       },
-//     })),
-//   };
-// });
-// const prisma = new PrismaClient();
-// jest.mock('../cron', () => ({
-//     weeklyJob: jest.fn(),
-//     threeDayJob: jest.fn(),
-//     monthlyJob: jest.fn(),
-//   }));
-
-// // Mock implementation for fetchEvents and sendEventNewsletterEmail
-// const mockEvents = [{ area: 'Downtown', events: [{ id: '1', summary: 'Mock Event 1' }] }];
-// fetchEvents.mockResolvedValue(mockEvents);
-// sendEventNewsletterEmail.mockResolvedValue('Email sent successfully');
-
-// prisma.user.findMany.mockResolvedValue([{ id: 1, email: 'testuser@example.com', emailFrequency: 7 }]);
 
 describe('Cron Job for Sending Event Newsletter Emails', () => {
   beforeEach(() => {

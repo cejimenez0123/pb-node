@@ -16,7 +16,7 @@ const fetchAlerts = require("../newsletter/fetchAlerts");
 const dailyJob = cron.schedule(
   "0 9 * * *",
   async () => {
-    // await dailyTask();
+    await dailyTask();
   },
   {
     timezone: "America/New_York"
@@ -352,5 +352,5 @@ function shouldSendEmail(
 module.exports = {
   weeklyJob,
   dailyJob,
-  // mixerJob
+
 };

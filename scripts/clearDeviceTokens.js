@@ -1,4 +1,4 @@
-// scripts/clearDeviceTokens.js
+
 require('dotenv').config({ path: '../.env' });
 const prisma = require('../db');
 

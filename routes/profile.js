@@ -11,6 +11,7 @@ const optionalAuth = require('../middleware/optionalAuth.js');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles.js');
 const client = require('../utils/algoliaClient.js');
 const indexNames = require('../utils/indexNames.js');
+const createNewProfileForUser = require('../utils/createNewProfileForUser.js');
 
 
 
@@ -113,83 +114,359 @@ module.exports = function (authMiddleware){
 });
     // getCurrentProfile
 
-    router.post("/",async(req,res)=>{
-      const { email, googleId, password, username, profilePicture, selfStatement, privacy, termsVersion, termsAcceptedAt } = req.body
-        try{
+//     router.post("/",async(req,res)=>{
+//       const { email, googleId, password, username, profilePicture, selfStatement, privacy, termsVersion, termsAcceptedAt } = req.body
+//         try{
            
            
-  const authHeader = req.headers.authorization;
-if (!authHeader?.startsWith("Bearer ")) {
-  return res.status(401).json({ error: "Missing token" });
-}
-const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
-            if(decoded.applicantId){
-                if (!termsVersion || !termsAcceptedAt) {
-                return res.status(400).json({ error: new Error("Terms of Service must be accepted") })
-            }
-            const hashedPassword = await bcrypt.hash(password, 10);
+//   const authHeader = req.headers.authorization;
+// if (!authHeader?.startsWith("Bearer ")) {
+//   return res.status(401).json({ error: "Missing token" });
+// }
+// const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+//             if(decoded.applicantId){
+//                 if (!termsVersion || !termsAcceptedAt) {
+//                 return res.status(400).json({ error: new Error("Terms of Service must be accepted") })
+//             }
+//             const hashedPassword = await bcrypt.hash(password, 10);
     
-                       const user = await prisma.user.update({
-                where: {
-                    id: decoded.applicantId
-                }, data: {
-                    googleId: googleId,
-                    password: hashedPassword,
-                    verified: true,
-                    termsVersion: termsVersion,
-                    termsAcceptedAt: new Date(termsAcceptedAt)
-                }
-            })
+//                        const user = await prisma.user.update({
+//                 where: {
+//                     id: decoded.applicantId
+//                 }, data: {
+//                     googleId: googleId,
+//                     password: hashedPassword,
+//                     verified: true,
+//                     termsVersion: termsVersion,
+//                     termsAcceptedAt: new Date(termsAcceptedAt)
+//                 }
+//             })
    
-    try{
- const profile = await  createNewProfileUser({username,profilePicture,selfStatement,isPrivate:privacy,userId:user.id})
-   
-        const verifiedToken = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '23h' });
+//     try{ 
+//    const profile =    createNewProfileForUser({username,profilePicture,selfStatement,isPrivate:privacy,userId:user.id,writingSprintSlots:})
 
-client.saveObject({indexName:indexNames.profile,body:{
-  objectID:profile.id,
-  username:profile.username,
-  type:"profile"
-}})
-        return res.json({ profile: profile, token: verifiedToken, termsVersion: user.termsVersion })
- } catch (error) {
-                return res.status(409).json({ error: new Error("Username already taken") })
-            }
-        } else {
-            throw new Error("User not found")
-        }
-    } catch (error) {
-        console.log(error)
-        return res.status(409).json({ error })
-    }
+//         const verifiedToken = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '23h' });
+
+// client.saveObject({indexName:indexNames.profile,body:{
+//   objectID:profile.id,
+//   username:profile.username,
+//   type:"profile"
+// }})
+//         return res.json({ profile: profile, token: verifiedToken, termsVersion: user.termsVersion })
+//  } catch (error) {
+//                 return res.status(409).json({ error: new Error("Username already taken") })
+//             }
+//         } else {
+//             throw new Error("User not found")
+//         }
+//     } catch (error) {
+//         console.log(error)
+//         return res.status(409).json({ error })
+//     }
     
     
-    })
-    router.post("/device-token", authMiddleware, async (req, res) => {
+//     })
+    
+router.post("/", async (req, res) => {
+  const {
+    password,
+    googleId,
+    username,
+    selfStatement,
+    privacy,
+    termsVersion,
+    termsAcceptedAt,
+    writingSprintSlots,
+  } = req.body;
+
   try {
-    const { token, platform = "ios" } = req.body;
-    const profileId = req.user?.profiles?.[0]?.id;
-    if (!profileId) return res.status(403).json({ error: "No active profile" });
+    // Validate approval token.
+    const authHeader = req.headers.authorization;
 
-    if (!token) return res.status(400).json({ error: "Missing token" });
-
-    try {
-      await prisma.deviceToken.upsert({
-        where: { token },
-        create: { token, profileId, platform },
-        update: { profileId, platform }
+    if (!authHeader?.startsWith("Bearer ")) {
+      return res.status(401).json({
+        error: "Missing token",
       });
-    } catch (err) {
-      console.error("DEVICE_TOKEN_ERROR 1", err.message);
     }
 
-    return res.json({ success: true });
+    const decoded = jwt.verify(
+      authHeader.split(" ")[1],
+      process.env.JWT_SECRET
+    );
+
+    if (!decoded.applicantId) {
+      return res.status(401).json({
+        error: "Invalid registration token",
+      });
+    }
+
+    // Validate terms acceptance.
+    const acceptedAt = new Date(termsAcceptedAt);
+
+    if (
+      !termsVersion ||
+      !termsAcceptedAt ||
+      Number.isNaN(acceptedAt.getTime())
+    ) {
+      return res.status(400).json({
+        error: "Terms of Service must be accepted",
+      });
+    }
+
+    if (!password && !googleId) {
+      return res.status(400).json({
+        error: "A password or Google account is required",
+      });
+    }
+
+    // Prepare account credentials.
+    const hashedPassword = password
+      ? await bcrypt.hash(password, 10)
+      : undefined;
+
+    // Update the approved applicant.
+    const user = await prisma.user.update({
+      where: {
+        id: decoded.applicantId,
+      },
+      data: {
+        googleId: googleId || undefined,
+        password: hashedPassword,
+        verified: true,
+        termsVersion,
+        termsAcceptedAt: acceptedAt,
+      },
+    });
+
+    // Create profile and default collections.
+    // The helper also associates existing device tokens.
+    const profile = await createNewProfileUser({
+      username,
+      selfStatement,
+      isPrivate: privacy ?? false,
+      userId: user.id,
+      writingSprintSlots: writingSprintSlots || [],
+    });
+
+    // Add profile to search index.
+    try {
+      await client.saveObject({
+        indexName: indexNames.profile,
+        body: {
+          objectID: profile.id,
+          username: profile.username,
+          type: "profile",
+        },
+      });
+    } catch (indexError) {
+      console.error("PROFILE_SEARCH_INDEX_ERROR:", indexError);
+    }
+
+    // Issue authenticated session token.
+    const verifiedToken = jwt.sign(
+      { userId: user.id },
+      process.env.JWT_SECRET,
+      { expiresIn: "23h" }
+    );
+
+    return res.json({
+      profile,
+      token: verifiedToken,
+      termsVersion: user.termsVersion,
+    });
+
   } catch (error) {
-    console.error("DEVICE_TOKEN_ERROR", error.message);
-    return res.status(500).json({ error: "Server error" });
+    console.error("REGISTRATION_ERROR:", error);
+
+    if (
+      error?.code === "P2002" &&
+      error?.meta?.target?.includes("username")
+    ) {
+      return res.status(409).json({
+        error: "Username already taken",
+      });
+    }
+
+    if (error?.code === "P2025") {
+      return res.status(404).json({
+        error: "Approved applicant not found",
+      });
+    }
+
+    return res.status(500).json({
+      error: "Unable to complete registration",
+    });
+  }
+});
+const getNotificationSlot = () => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+
+  const hour = Number(parts.find((part) => part.type === "hour").value);
+  const minute = Number(parts.find((part) => part.type === "minute").value);
+
+  const currentMinutes = hour * 60 + minute;
+
+  if (currentMinutes < 9 * 60) {
+    return "MORNING";
+  }
+
+  if (currentMinutes < 11 * 60 + 30) {
+    return "MIDDAY";
+  }
+
+  if (currentMinutes < 16 * 60) {
+    return "AFTERNOON";
+  }
+
+  // Registration after 4 PM receives the next morning's slot.
+  return "MORNING";
+};
+// =====================================================
+// DEVICE TOKEN HELPERS
+// =====================================================
+
+function getCleanDeviceToken(token) {
+  if (typeof token !== "string" || !token.trim()) {
+    return null;
+  }
+
+  return token.trim();
+}
+
+async function associateDeviceToken(token, userId, profileId = null) {
+  return prisma.deviceToken.updateMany({
+    where: {
+      token,
+      OR: [
+        { userId: null },
+        { userId },
+      ],
+    },
+    data: {
+      userId,
+      ...(profileId ? { profileId } : {}),
+    },
+  });
+}
+// =====================================================
+// REGISTER DEVICE TOKEN
+// Public: works before application submission or login.
+// =====================================================
+// =====================================================
+// REGISTER DEVICE TOKEN
+// Public: called when the native app registers for push.
+// =====================================================
+
+router.post("/device-token", async (req, res) => {
+  try {
+    const cleanToken = getCleanDeviceToken(req.body.token);
+    const { platform } = req.body;
+
+    if (!cleanToken) {
+      return res.status(400).json({
+        error: "Missing or invalid device token",
+      });
+    }
+
+    if (!["ios", "android"].includes(platform)) {
+      return res.status(400).json({
+        error: "Unsupported device platform",
+      });
+    }
+
+    await prisma.deviceToken.upsert({
+      where: { token: cleanToken },
+
+      create: {
+        token: cleanToken,
+        platform,
+        notificationSlot: getNotificationSlot(),
+      },
+
+      // Preserve ownership, creation date, schedule, and tracking.
+      update: {
+        platform,
+      },
+    });
+
+    return res.json({
+      success: true,
+      registered: true,
+    });
+  } catch (error) {
+    console.error("DEVICE_TOKEN_ERROR:", error);
+
+    return res.status(500).json({
+      error: "Failed to register device",
+    });
   }
 });
 
+
+// =====================================================
+// ASSOCIATE DEVICE WITH AUTHENTICATED USER
+// Called after login or account creation.
+// =====================================================
+
+router.post("/device-token/associate", authMiddleware, async (req, res) => {
+  try {
+    const cleanToken = getCleanDeviceToken(req.body.token);
+    const userId = req.user?.id;
+
+    if (!cleanToken) {
+      return res.status(400).json({
+        error: "Missing or invalid device token",
+      });
+    }
+
+    if (!userId) {
+      return res.status(401).json({
+        error: "Unauthorized",
+      });
+    }
+
+    const profileId = req.user?.profiles?.[0]?.id || null;
+
+    const result = await associateDeviceToken(
+      cleanToken,
+      userId,
+      profileId
+    );
+
+    if (result.count === 0) {
+      const device = await prisma.deviceToken.findUnique({
+        where: { token: cleanToken },
+        select: { userId: true },
+      });
+
+      if (!device) {
+        return res.status(404).json({
+          error: "Device token has not been registered",
+        });
+      }
+
+      return res.status(409).json({
+        error: "Device token is already associated with another user",
+      });
+    }
+
+    return res.json({
+      success: true,
+      associated: true,
+    });
+  } catch (error) {
+    console.error("DEVICE_TOKEN_ASSOCIATION_ERROR:", error);
+
+    return res.status(500).json({
+      error: "Failed to associate device",
+    });
+  }
+});
 router.patch("/notifications/read", authMiddleware, async (req, res) => {
   try {
  const profileId = getActiveProfileId(req, res);

@@ -329,24 +329,7 @@ const uploadProfilePicture = async (req, res) => {
 };
 
 
-//     res.set({
-//       "Content-Type": photo.mimeType,
-//       "Content-Length": String(photo.data.length),
-//       "Cache-Control": isProfilePicture
-//         ? "public, max-age=3600"
-//         : "private, max-age=3600",
-//       "X-Content-Type-Options": "nosniff",
-//     });
 
-//     return res.status(200).send(Buffer.from(photo.data));
-//   } catch (error) {
-//     console.error("Get photo error:", error);
-
-//     return res.status(500).json({
-//       message: "Unable to retrieve image.",
-//     });
-//   }
-// };
 
 /**
  * Delete a photo owned by the authenticated profile.

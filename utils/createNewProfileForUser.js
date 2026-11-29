@@ -1,101 +1,4 @@
 
-
-// const prisma = require("../db");
-// const findProfile = require("./findProfile");
-
-// module.exports = async function createNewProfileForUser({
-//   username,
-//   selfStatement,
-//   isPrivate,
-//   userId,
-//   writingSprintSlots,
-// }) {
-//   const profile = await prisma.profile.create({
-//     data: {
-//       username: username?.toLowerCase(),
-//       profilePictureId: null,
-//       profilePic: null,
-//       selfStatement,
-//       isPrivate,
-//       writingSprintSlots,
-//       user: {
-//         connect: {
-//           id: userId,
-//         },
-//       },
-//     },
-//   });
-
-//   console.log(
-//     "Created profile for userId:",
-//     userId,
-//     "Profile ID:",
-//     profile.id
-//   );
-
-//   const collections = [
-//     {
-//       title: "Portfolio",
-//       purpose: "Showcase your work and collaborations",
-//       isPrivate: false,
-//       type: "portfolio",
-//     },
-//     {
-//       title: "Home",
-//       purpose: "Add Collections to home to keep up with updates",
-//       isPrivate: true,
-//       type: "home",
-//     },
-//     {
-//       title: "Events",
-//       purpose: "Add Collections to home to keep up with updates",
-//       isPrivate: true,
-//       type: "events",
-//     },
-//     {
-//       title: "Archive",
-//       purpose: "Save things for later",
-//       isPrivate: true,
-//       type: "archive",
-//     },
-//   ];
-
-//   for (const item of collections) {
-//     const collection = await prisma.collection.create({
-//       data: {
-//         title: item.title,
-//         purpose: item.purpose,
-//         isOpenCollaboration: false,
-//         isPrivate: item.isPrivate,
-//         profile: {
-//           connect: {
-//             id: profile.id,
-//           },
-//         },
-//       },
-//     });
-
-//     await prisma.profileToCollection.create({
-//       data: {
-//         collection: {
-//           connect: {
-//             id: collection.id,
-//           },
-//         },
-//         type: item.type,
-//         profile: {
-//           connect: {
-//             id: profile.id,
-//           },
-//         },
-//       },
-//     });
-//   }
-
-//   return findProfile(profile.id);
-// };
-
-
 const prisma = require("../db");
 const findProfile = require("./findProfile");
 
@@ -179,6 +82,28 @@ module.exports = async function createNewProfileForUser({
       });
     }
 
+    /*
+     * Associate all devices already registered to this user
+     * with the newly created profile.
+     *
+     * This does not affect devices belonging to other users.
+     */
+    try {
+      await prisma.deviceToken.updateMany({
+        where: {
+          userId,
+        },
+        data: {
+          profileId: profile.id,
+        },
+      });
+    } catch (associationError) {
+      console.error(
+        "PROFILE_DEVICE_ASSOCIATION_ERROR:",
+        associationError
+      );
+    }
+
     return await findProfile(profile.id);
   } catch (error) {
     // Remove join records before removing the collections.
@@ -200,7 +125,10 @@ module.exports = async function createNewProfileForUser({
           },
         });
       } catch (cleanupError) {
-        console.error("Profile collection cleanup error:", cleanupError);
+        console.error(
+          "Profile collection cleanup error:",
+          cleanupError
+        );
       }
     }
 
@@ -210,7 +138,10 @@ module.exports = async function createNewProfileForUser({
           where: { id: profile.id },
         });
       } catch (cleanupError) {
-        console.error("Profile cleanup error:", cleanupError);
+        console.error(
+          "Profile cleanup error:",
+          cleanupError
+        );
       }
     }
 

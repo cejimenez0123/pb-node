@@ -5,7 +5,9 @@ const bcrypt = require("bcryptjs")
 const jwt = require('jsonwebtoken');
 const newsletterWelcomeTemplate = require("../html/newsletterWelcome")
 const applicationConfirmationTemplate = require("../html/applicationConfirmationTemplate")
-const approvalTemplate = require('../html/approvalTemplate');
+const createApprovalToken = require("../utils/createApprovalToken");
+const approvalTemplate = require("../html/approvalTemplate");
+const admin = require("../google/firebaseAdmin");
 const newsletterSurveyTemplate = require('../html/newsletterSurveyTemplate');
 const subscriptionConfirmation = require('../html/subscriptionConfirmation');
 const feedbackTemplate = require('../html/feedbackTemplate');
@@ -21,12 +23,8 @@ const { verifyGoogleIdToken } = require('../utils/ verifyGoogleIdToken');
 const createNewProfileForUser = require("../utils/createNewProfileForUser");
 const { SPRINT_SLOTS } = require('../cron/sprint');
 const requireModerator = require('../middleware/requireModeration');
-const { UserStatus } = require('@prisma/client');
 const profileSetUpTemplate = require('../html/profileSetUpTemplate');
-function isHex(num) {
 
-  return Boolean(num.match(/^0x[0-9a-f]+$/i))
-}
  const CURRENT_TERMS_VERSION = "2026-07-01";
 module.exports = function (authMiddleware){
      const authMod = [authMiddleware, requireModerator];
@@ -267,6 +265,7 @@ console.log(req.user)
     });
   }
 });
+
 router.post("/apply", async (req, res) => {
   const body = req.body || {};
 
@@ -301,6 +300,9 @@ router.post("/apply", async (req, res) => {
     selectedEvents,
     otherEvent,
     eventPain,
+
+    /* Native device token */
+    deviceToken,
   } = body;
 
   let user = null;
@@ -313,28 +315,29 @@ router.post("/apply", async (req, res) => {
         ? email.trim().toLowerCase()
         : null;
 
+    const cleanDeviceToken =
+      typeof deviceToken === "string" && deviceToken.trim()
+        ? deviceToken.trim()
+        : null;
+
     /*
      * Create the applicant.
      *
      * New users begin as:
      * status = PENDING
      * applicationStatus = PENDING
-     *
-     * These are also the Prisma defaults, but we set them
-     * explicitly here so the application lifecycle is clear.
      */
     user = await prisma.user.create({
       data: {
         email: cleanEmail,
         preferredName: fullName,
- 
         applicationStatus: "PENDING",
       },
     });
 
     /*
      * Pass the complete application payload to the email
-     * template. The template is responsible for normalization,
+     * template. The template handles normalization,
      * rendering, and legacy compatibility.
      */
     const applicationBody = {
@@ -381,10 +384,9 @@ router.post("/apply", async (req, res) => {
     /*
      * Send applicant confirmation.
      */
-    const confirmRes =
-      await resend.emails.send(
-        confirmationTemplate
-      );
+    const confirmRes = await resend.emails.send(
+      confirmationTemplate
+    );
 
     if (confirmRes?.error) {
       console.error(
@@ -392,10 +394,6 @@ router.post("/apply", async (req, res) => {
         confirmRes.error
       );
 
-      /*
-       * The user was created, but the application could not
-       * be completed. Mark the failure before cleanup.
-       */
       await prisma.user.update({
         where: {
           id: user.id,
@@ -413,8 +411,7 @@ router.post("/apply", async (req, res) => {
     /*
      * Send application to Plumbum.
      */
-    const applyRes =
-      await resend.emails.send(mailOptions);
+    const applyRes = await resend.emails.send(mailOptions);
 
     if (applyRes?.error) {
       console.error(
@@ -422,10 +419,6 @@ router.post("/apply", async (req, res) => {
         applyRes.error
       );
 
-      /*
-       * The applicant confirmation may have succeeded, but
-       * the application did not reach Plumbum.
-       */
       await prisma.user.update({
         where: {
           id: user.id,
@@ -443,8 +436,7 @@ router.post("/apply", async (req, res) => {
     /*
      * Both emails succeeded.
      *
-     * The user is still pending approval, but the application
-     * itself has been successfully submitted.
+     * The application is now officially submitted.
      */
     user = await prisma.user.update({
       where: {
@@ -454,6 +446,49 @@ router.post("/apply", async (req, res) => {
         applicationStatus: "SUBMITTED",
       },
     });
+
+    /*
+     * Associate the native device with this applicant.
+     *
+     * This is deliberately separate from application
+     * submission. If association fails, the application
+     * must still succeed.
+     *
+     * Only claim an unassociated device or a device
+     * already associated with this same user.
+     */
+    if (cleanDeviceToken) {
+      try {
+        const association = await prisma.deviceToken.updateMany({
+          where: {
+            token: cleanDeviceToken,
+            OR: [
+              {
+                userId: null,
+              },
+              {
+                userId: user.id,
+              },
+            ],
+          },
+          data: {
+            userId: user.id,
+          },
+        });
+
+        if (association.count === 0) {
+          console.warn(
+            "APPLICATION_DEVICE_ASSOCIATION_SKIPPED:",
+            "Device token was not found or is associated with another user."
+          );
+        }
+      } catch (associationError) {
+        console.error(
+          "APPLICATION_DEVICE_ASSOCIATION_ERROR:",
+          associationError
+        );
+      }
+    }
 
     /*
      * Review / approval link.
@@ -478,9 +513,6 @@ router.post("/apply", async (req, res) => {
     /*
      * If this request created a user and something failed,
      * remove that incomplete application.
-     *
-     * This prevents a failed email submission from leaving
-     * behind a user that cannot be properly reviewed/approved.
      */
     if (user?.id) {
       try {
@@ -503,9 +535,6 @@ router.post("/apply", async (req, res) => {
 
     /*
      * Prisma unique constraint.
-     *
-     * No user was created by this request, so there is
-     * nothing to clean up.
      */
     if (
       error?.code === "P2002" &&
@@ -531,9 +560,6 @@ router.post("/apply", async (req, res) => {
 
     /*
      * Anything else.
-     *
-     * Do not expose Prisma, Resend, database, or server
-     * internals to the applicant.
      */
     return res.status(500).json({
       code: "APPLICATION_ERROR",
@@ -542,6 +568,7 @@ router.post("/apply", async (req, res) => {
     });
   }
 });
+
 
 router.post("/reset-password",async(req,res)=>{
       
@@ -665,18 +692,19 @@ router.post('/accept-terms', authMiddleware, async (req, res) => {
 });
 
 router.get("/review", async (req, res) => {
+  let applicantId;
+  let approvalWasNew = false;
+
   try {
     const {
-      applicantId,
+      applicantId: requestedApplicantId,
       action,
       email,
     } = req.query;
 
-    if (
-      action !== "approve" ||
-      !applicantId ||
-      !email
-    ) {
+    applicantId = requestedApplicantId;
+
+    if (action !== "approve" || !applicantId || !email) {
       return res.status(400).json({
         code: "INVALID_REVIEW_REQUEST",
         message: "Invalid approval request.",
@@ -684,9 +712,7 @@ router.get("/review", async (req, res) => {
     }
 
     const existingUser = await prisma.user.findUnique({
-      where: {
-        id: applicantId,
-      },
+      where: { id: applicantId },
     });
 
     if (!existingUser) {
@@ -698,8 +724,8 @@ router.get("/review", async (req, res) => {
 
     if (
       !existingUser.email ||
-      existingUser.email.toLowerCase() !==
-        String(email).toLowerCase()
+      existingUser.email.trim().toLowerCase() !==
+        String(email).trim().toLowerCase()
     ) {
       return res.status(400).json({
         code: "EMAIL_MISMATCH",
@@ -707,10 +733,11 @@ router.get("/review", async (req, res) => {
       });
     }
 
-    // Don't approve users whose application was never submitted.
+    // Allow a new approval or a retry for an already approved user.
     if (
-      existingUser.applicationStatus !== "SUBMITTED"
-
+      !["SUBMITTED", "APPROVED"].includes(
+        existingUser.applicationStatus
+      )
     ) {
       return res.status(409).json({
         code: "APPLICATION_NOT_SUBMITTED",
@@ -718,20 +745,20 @@ router.get("/review", async (req, res) => {
       });
     }
 
-    // Ensure both statuses are consistent.
     let user = existingUser;
 
+    // Only change the application status if this is a new approval
+    // or the existing approval needs its verification status repaired.
     if (
-    
       existingUser.applicationStatus !== "APPROVED" ||
       !existingUser.verified
     ) {
+      approvalWasNew =
+        existingUser.applicationStatus === "SUBMITTED";
+
       user = await prisma.user.update({
-        where: {
-          id: applicantId,
-        },
+        where: { id: applicantId },
         data: {
-   
           applicationStatus: "APPROVED",
           subscription: "basic",
           verified: true,
@@ -740,13 +767,60 @@ router.get("/review", async (req, res) => {
     }
 
     try {
+      // Generate one token for both email and push.
+      const registrationToken = createApprovalToken(user);
+
       // Send or resend the approval email.
-      const mailOptions = approvalTemplate(user);
+      const mailOptions = approvalTemplate(
+        user,
+        registrationToken
+      );
 
       const response = await resend.emails.send(mailOptions);
 
       if (response?.error) {
         throw response.error;
+      }
+
+      // Send the approval notification to registered native devices.
+      try {
+        const devices = await prisma.deviceToken.findMany({
+          where: {
+            userId: user.id,
+            platform: {
+              in: ["ios", "android"],
+            },
+          },
+          select: {
+            token: true,
+          },
+        });
+
+        if (devices.length > 0) {
+          const result = await admin.messaging().sendEachForMulticast({
+            tokens: devices.map((device) => device.token),
+
+            notification: {
+              title: "Your Plumbum application is approved!",
+              body: "You're in. Tap to complete your sign-up and create your profile.",
+            },
+
+            data: {
+              type: "onboarding_reminder",
+              stage: "profile",
+              route: `/signup?token=${encodeURIComponent(
+                registrationToken
+              )}`,
+            },
+          });
+
+          console.log(
+            `[approval] Push notifications: ${result.successCount} sent, ${result.failureCount} failed.`
+          );
+        }
+      } catch (pushError) {
+        // Push failure does not undo approval or email delivery.
+        console.error("APPROVAL PUSH ERROR:", pushError);
       }
 
       return res.status(200).json({
@@ -755,22 +829,15 @@ router.get("/review", async (req, res) => {
       });
 
     } catch (emailError) {
-      console.error(
-        "APPROVAL EMAIL ERROR:",
-        emailError
-      );
+      console.error("APPROVAL EMAIL ERROR:", emailError);
 
-      // Only roll back if this request performed the approval.
-      // Don't revoke a previously approved account because
-      // a retry of its email failed.
-      if (existingUser.applicationStatus !== "APPROVED") {
+      // Roll back only when this request newly approved the user.
+      // Never revoke an earlier approval because a retry email failed.
+      if (approvalWasNew) {
         try {
           await prisma.user.update({
-            where: {
-              id: applicantId,
-            },
+            where: { id: applicantId },
             data: {
-          
               applicationStatus: "SUBMITTED",
               verified: false,
             },
@@ -791,10 +858,7 @@ router.get("/review", async (req, res) => {
     }
 
   } catch (error) {
-    console.error(
-      "APPLICATION REVIEW ERROR:",
-      error
-    );
+    console.error("APPLICATION REVIEW ERROR:", error);
 
     if (error?.code === "P2025") {
       return res.status(404).json({
@@ -810,6 +874,222 @@ router.get("/review", async (req, res) => {
     });
   }
 });
+
+// router.get("/review", async (req, res) => {
+//   try {
+//     const {
+//       applicantId,
+//       action,
+//       email,
+//     } = req.query;
+
+//     if (
+//       action !== "approve" ||
+//       !applicantId ||
+//       !email
+//     ) {
+//       return res.status(400).json({
+//         code: "INVALID_REVIEW_REQUEST",
+//         message: "Invalid approval request.",
+//       });
+//     }
+
+//     const existingUser = await prisma.user.findUnique({
+//       where: {
+//         id: applicantId,
+//       },
+//     });
+
+//     if (!existingUser) {
+//       return res.status(404).json({
+//         code: "APPLICANT_NOT_FOUND",
+//         message: "Applicant not found.",
+//       });
+//     }
+
+//     if (
+//       !existingUser.email ||
+//       existingUser.email.toLowerCase() !==
+//         String(email).toLowerCase()
+//     ) {
+//       return res.status(400).json({
+//         code: "EMAIL_MISMATCH",
+//         message: "Invalid approval request.",
+//       });
+//     }
+
+//     // Don't approve users whose application was never submitted.
+//     if (
+//       existingUser.applicationStatus !== "SUBMITTED"
+
+//     ) {
+//       return res.status(409).json({
+//         code: "APPLICATION_NOT_SUBMITTED",
+//         message: "This application is not ready for approval.",
+//       });
+//     }
+
+//     // Ensure both statuses are consistent.
+//     let user = existingUser;
+
+//     if (
+    
+//       existingUser.applicationStatus !== "APPROVED" ||
+//       !existingUser.verified
+//     ) {
+//       user = await prisma.user.update({
+//         where: {
+//           id: applicantId,
+//         },
+//         data: {
+   
+//           applicationStatus: "APPROVED",
+//           subscription: "basic",
+//           verified: true,
+//         },
+//       });
+//     }
+
+  
+// try {
+//   // Generate one registration token for both email and push.
+//   const registrationToken = createApprovalToken(user);
+
+//   // Send approval email using that same token.
+//   const mailOptions = approvalTemplate(
+//     user,
+//     registrationToken
+//   );
+
+//   const response = await resend.emails.send(mailOptions);
+
+//   if (response?.error) {
+//     throw response.error;
+//   }
+
+//   // Send native push notification, if the applicant has a device.
+//   try {
+//     const devices = await prisma.deviceToken.findMany({
+//       where: {
+//         userId: user.id,
+//         platform: {
+//           in: ["ios", "android"],
+//         },
+//       },
+//       select: {
+//         token: true,
+//       },
+//     });
+
+//     if (devices.length) {
+//       const result = await admin.messaging().sendEachForMulticast({
+//         tokens: devices.map((device) => device.token),
+
+//         notification: {
+//           title: "Your Plumbum application is approved!",
+//           body: "You're in. Tap to complete your sign-up and create your profile.",
+//         },
+
+//         data: {
+//           type: "onboarding_reminder",
+//           stage: "profile",
+//           route: `/signup?token=${encodeURIComponent(registrationToken)}`,
+//         },
+//       });
+
+//       console.log(
+//         `[approval] Push notifications sent: ${result.successCount}/${devices.length}`
+//       );
+//     }
+//   } catch (pushError) {
+//     // Push failure should not undo a successful approval or email.
+//     console.error("APPROVAL PUSH ERROR:", pushError);
+//   }
+
+//   return res.status(200).json({
+//     code: "APPROVAL_SUCCESS",
+//     message: "User approved successfully.",
+//   });
+
+// } catch (emailError) {
+//   console.error(
+//     "APPROVAL EMAIL ERROR:",
+//     emailError
+//   );
+
+//   if (existingUser.applicationStatus !== "APPROVED") {
+//     try {
+//       await prisma.user.update({
+//         where: {
+//           id: applicantId,
+//         },
+//         data: {
+//           applicationStatus: "SUBMITTED",
+//           verified: false,
+//         },
+//       });
+//     } catch (rollbackError) {
+//       console.error(
+//         "APPROVAL ROLLBACK ERROR:",
+//         rollbackError
+//       );
+//     }
+//   }
+
+
+
+ 
+
+//       // Only roll back if this request performed the approval.
+//       // Don't revoke a previously approved account because
+//       // a retry of its email failed.
+//       if (existingUser.applicationStatus !== "APPROVED") {
+//         try {
+//           await prisma.user.update({
+//             where: {
+//               id: applicantId,
+//             },
+//             data: {
+          
+//               applicationStatus: "SUBMITTED",
+//               verified: false,
+//             },
+//           });
+//         } catch (rollbackError) {
+//           console.error(
+//             "APPROVAL ROLLBACK ERROR:",
+//             rollbackError
+//           );
+//         }
+//       }
+
+//       return res.status(500).json({
+//         code: "APPROVAL_EMAIL_FAILED",
+//         message:
+//           "The approval email could not be sent. Please retry the approval email.",
+//       });
+//     }
+
+//   } catch (error) {
+//     console.error(
+//       "APPLICATION REVIEW ERROR:",
+//       error
+//     );
+
+//     if (error?.code === "P2025") {
+//       return res.status(404).json({
+//         code: "APPLICANT_NOT_FOUND",
+//         message: "Applicant not found.",
+//       });
+//     }
+
+//     return res.status(500).json({
+//       code: "APPLICATION_REVIEW_ERROR",
+//       message:
+//         "We couldn't complete the approval. Please try again.",
+//     });
+//   }
+// });
 
 
 
@@ -1636,40 +1916,40 @@ router.post("/admin/dismiss", authMod, async (req, res) => {
   }
 });
 
-    router.post("/newsletter",async (req,res)=>{
-      try{
-      const{
+    // router.post("/newsletter",async (req,res)=>{
+    //   try{
+    //   const{
         
-          fullName,
-          igHandle,
-          email,
-          frequency,
-          thirdPlaces
+    //       fullName,
+    //       igHandle,
+    //       email,
+    //       frequency,
+    //       thirdPlaces
      
       
         
-      }=req.body
-      const user = await prisma.user.create({data:{
-        email:email.toLowerCase(),
-        subscription: "newsletter",
-        preferredName:fullName,
-        igHandle:igHandle,    
-        emailFrequency:frequency??7
-    }})
+    //   }=req.body
+    //   const user = await prisma.user.create({data:{
+    //     email:email.toLowerCase(),
+    //     subscription: "newsletter",
+    //     preferredName:fullName,
+    //     igHandle:igHandle,    
+    //     emailFrequency:frequency??7
+    // }})
 
-    const token = jwt.sign({ userId:user.id }, process.env.JWT_SECRET);
-    let surveyTemplate = newsletterSurveyTemplate({params:req.body})
-    let confirmationTemplate = subscriptionConfirmation({token,email:email})
-    await resend.emails.send(confirmationTemplate)
-    await resend.emails.send(surveyTemplate)
+    // const token = jwt.sign({ userId:user.id }, process.env.JWT_SECRET);
+    // let surveyTemplate = newsletterSurveyTemplate({params:req.body})
+    // let confirmationTemplate = subscriptionConfirmation({token,email:email})
+    // await resend.emails.send(confirmationTemplate)
+    // await resend.emails.send(surveyTemplate)
          
-            res.status(201).json({user,message:'Success'});
-          }catch(error){
-            console.log(error)
+    //         res.status(201).json({user,message:'Success'});
+    //       }catch(error){
+    //         console.log(error)
 
-            res.status(409).json({error})
-          }
-    })
+    //         res.status(409).json({error})
+    //       }
+    // })
    
 
 router.post("/api/email-webhook", async (req, res) => {

@@ -1,20 +1,14 @@
 
 const jwt = require("jsonwebtoken");
+const createApprovalToken = require("../utils/createApprovalToken");
 const escapeHtml = require("../utils/escapeHtml");
 
-
-
-module.exports = function approvalTemplate(user) {
-const token = jwt.sign(
-  {
-    applicantId: user.id,
-    email: user.email,
-  },
-  process.env.JWT_SECRET
-);
-
+module.exports = function approvalTemplate(
+  user,
+  token = createApprovalToken(user)
+) {
   const signupLink =
-    `${process.env.DOMAIN}/signup?token=${token}`;
+    `${process.env.DOMAIN}/signup?token=${encodeURIComponent(token)}`;
 
   const name =
     escapeHtml(user.preferredName) ||
