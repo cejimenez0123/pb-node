@@ -110,10 +110,10 @@ router.get(
   }
 );
 
- 
-
 router.get(
-  "/search/my-work", authMiddleware, async (req, res) => {
+  "/search/my-work",
+  authMiddleware,
+  async (req, res) => {
     try {
       const profileId = req.user?.profiles?.[0]?.id;
 
@@ -128,8 +128,6 @@ router.get(
           ? req.query.q.trim()
           : "";
 
-      // Support the same numeric filter convention
-      // as the existing /search endpoint.
       const numericKeys = Object.keys(req.query)
         .filter((key) => /^\d+$/.test(key))
         .sort((a, b) => Number(a) - Number(b));
@@ -146,95 +144,79 @@ router.get(
           ["story", "collection"].includes(filter)
         );
 
-      const indexes =
-        requestedFilters.length > 0
-          ? [...new Set(requestedFilters)]
-          : ["story", "collection"];
+      const indexes = requestedFilters.length
+        ? [...new Set(requestedFilters)]
+        : ["story", "collection"];
 
-      /*
-       * 1. Find all rooms accessible to this profile.
-       *
-       * Access:
-       * - Original room owner
-       * - Approved room membership
-       * - Public rooms
-       */
-      const collections =
-        indexes.includes("collection")
-          ? await prisma.collection.findMany({
-              where: {
-                OR: [
-                  {
-                    profileId,
-                  },
-                  {
-                    roles: {
-                      some: {
-                        profileId,
-                        approved: true,
-                      },
+      // 1. Find accessible collections.
+      // Needed for both collection results and story access.
+
+      const collections = await prisma.collection.findMany({
+        where: {
+          AND: [
+            {
+              OR: [
+                { profileId },
+                {
+                  roles: {
+                    some: {
+                      profileId,
+                      approved: true,
                     },
                   },
-                  {
-                    isPrivate: false,
-                  },
-                ],
-
-                ...(query
-                  ? {
-                      OR: [
-                        {
-                          title: {
-                            contains: query,
-                            mode: "insensitive",
-                          },
-                        },
-                        {
-                          purpose: {
-                            contains: query,
-                            mode: "insensitive",
-                          },
-                        },
-                      ],
-                    }
-                  : {}),
-              },
-
-              select: {
-                id: true,
-                title: true,
-                purpose: true,
-                type: true,
-                isPrivate: true,
-                profileId: true,
-                created: true,
-                updated: true,
-                profile: {
-                  select: {
-                    username: true,
-                  },
                 },
-              },
-            })
-          : [];
+                { isPrivate: false },
+              ],
+            },
+
+            ...(query && indexes.includes("collection")
+              ? [
+                  {
+                    OR: [
+                      {
+                        title: {
+                          contains: query,
+                          mode: "insensitive",
+                        },
+                      },
+                      {
+                        purpose: {
+                          contains: query,
+                          mode: "insensitive",
+                        },
+                      },
+                    ],
+                  },
+                ]
+              : []),
+          ],
+        },
+
+        select: {
+          id: true,
+          title: true,
+          purpose: true,
+          type: true,
+          isPrivate: true,
+          profileId: true,
+          created: true,
+          updated: true,
+          profile: {
+            select: {
+              username: true,
+            },
+          },
+        },
+      });
 
       const collectionIds = collections.map(
         (collection) => collection.id
       );
 
-      /*
-       * 2. Find all stories accessible to this profile.
-       *
-       * Access:
-       * - Story author
-       * - Approved RoleToStory membership
-       * - Stories in accessible rooms
-       * - Public stories
-       */
+      // 2. Find accessible stories.
+
       const storyAccess = [
-        {
-          authorId: profileId,
-        },
+        { authorId: profileId },
         {
           betaReaders: {
             some: {
@@ -243,9 +225,7 @@ router.get(
             },
           },
         },
-        {
-          isPrivate: false,
-        },
+        { isPrivate: false },
       ];
 
       if (collectionIds.length > 0) {
@@ -260,72 +240,62 @@ router.get(
         });
       }
 
-      const stories =
-        indexes.includes("story")
-          ? await prisma.story.findMany({
-              where: {
-                AND: [
-                  {
-                    OR: storyAccess,
-                  },
+      const stories = indexes.includes("story")
+        ? await prisma.story.findMany({
+            where: {
+              AND: [
+                {
+                  OR: storyAccess,
+                },
 
-                  ...(query
-                    ? [
-                        {
-                          OR: [
-                            {
-                              title: {
-                                contains: query,
-                                mode: "insensitive",
-                              },
+                ...(query
+                  ? [
+                      {
+                        OR: [
+                          {
+                            title: {
+                              contains: query,
+                              mode: "insensitive",
                             },
-                            {
-                              description: {
-                                contains: query,
-                                mode: "insensitive",
-                              },
+                          },
+                          {
+                            description: {
+                              contains: query,
+                              mode: "insensitive",
                             },
-                          ],
-                        },
-                      ]
-                    : []),
-                ],
-              },
-
-              select: {
-                id: true,
-                title: true,
-                description: true,
-                type: true,
-                status: true,
-                isPrivate: true,
-                authorId: true,
-                created: true,
-                updated: true,
-                author: {
-                  select: {
-                    username: true,
-                    user: {
-                      select: {
-                        preferredName: true,
+                          },
+                        ],
                       },
+                    ]
+                  : []),
+              ],
+            },
+
+            select: {
+              id: true,
+              title: true,
+              description: true,
+              type: true,
+              status: true,
+              isPrivate: true,
+              authorId: true,
+              created: true,
+              updated: true,
+              author: {
+                select: {
+                  username: true,
+                  user: {
+                    select: {
+                      preferredName: true,
                     },
                   },
                 },
               },
-            })
-          : [];
+            },
+          })
+        : [];
 
-      /*
-       * 3. Normalize results to match /search.
-       *
-       * Both endpoints return:
-       * {
-       *   results: [
-       *     { ...item, objectID, type }
-       *   ]
-       * }
-       */
+      // 3. Normalize results.
 
       const storyResults = stories.map((story) => ({
         ...story,
@@ -338,34 +308,32 @@ router.get(
         authorUsername: story.author?.username || null,
       }));
 
-      const collectionResults = collections.map(
-        (collection) => ({
-          ...collection,
-          objectID: collection.id,
-          type: "collection",
-          authorUsername:
-            collection.profile?.username || null,
-        })
-      );
+      const collectionResults = indexes.includes("collection")
+        ? collections.map((collection) => ({
+            ...collection,
+            objectID: collection.id,
+            type: "collection",
+            authorUsername:
+              collection.profile?.username || null,
+          }))
+        : [];
 
-      res.json({
+      return res.json({
         results: [
           ...storyResults,
           ...collectionResults,
         ],
       });
     } catch (error) {
-      console.error(
-        "My Work search error:",
-        error
-      );
+      console.error("My Work search error:", error);
 
-      res.status(500).json({
+      return res.status(500).json({
         error: "My Work search failed.",
       });
     }
   }
 );
+
 
 
 
