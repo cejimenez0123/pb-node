@@ -1,6 +1,7 @@
 // confirmationEmails.js
 const jwt = require("jsonwebtoken");
 const footer = require("./footer");
+const escapeHtml = require("../utils/escapeHtml");
 
 function baseStyles() {
   return `
