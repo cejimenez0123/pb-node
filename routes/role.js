@@ -4,6 +4,7 @@ const router = express.Router()
 const getStory = require('../utils/getstory');
 const notifyUser = require('../utils/notifyUser');
 const Paths = require('../utils/Paths');
+const sendNotification = require('../utils/sendNotifications');
 
 module.exports = function (authMiddleware){
     router.get("/collection/:id",authMiddleware,async(req,res)=>{
@@ -38,202 +39,280 @@ try{
             res.json({error})
         }
     })
-    router.put("/collection", authMiddleware, async (req, res) => {
+
+router.put("/collection", authMiddleware, async (req, res) => {
   try {
-    const { roles = [] } = req.body;
+    const { roles = [], collectionId } = req.body;
+    const actorProfileId = req.user?.profiles?.[0]?.id;
 
-    const ops = roles.map((role) => {
-      // DELETE
-      if (role.role === "none" && role.id) {
-      return prisma.roleToCollection.deleteMany({
-  where: { id: role.id },
-});
-      }
-
-      // UPDATE (existing role)
-      if (role.id) {
-       
-        return prisma.roleToCollection.upsert({
-          where: { id: role.id },
-          update: {
-            role: role.role,
-          },
-          create: {
-            role: role.role,
-            profileId: role.profile.id,
-            collectionId: role.item.id,
-          },
-          include: {
-            collection: true,
-            profile: true,
-          },
-        });
-      }
-
-      // CREATE (new role)
-   if(role.role!="none"){
-    
-    return prisma.roleToCollection.upsert({
-  where: {
-    profileId_collectionId: {
-      profileId: role.profile.id,
-      collectionId: role.item.id,
-    },
-  },
-  update: {
-    role: role.role,
-  },
-  create: {
-    role: role.role,
-    profile: {
-      connect: { id: role.profile.id },
-    },
-    collection: {
-      connect: { id: role.item.id },
-    },
-  },
-  include: {
-    collection: true,
-    profile: true,
-  },
-});}
-    });
-
-    const newRoles = (await Promise.all(ops)).filter(Boolean);
-
-    const collectionId = roles?.[0]?.item?.id;
-
-    const collection = collectionId
-      ? getCollectionById(collectionId)
-      : null;
-
-  
-    return res.json({
-      collection: collection,
-      roles: newRoles,
-    });
-  } catch (error) {
-    console.log(error);
-    return res.status(500).json({ error });
-  }
-});
-router.put("/story", authMiddleware, async (req, res) => {
-  try {
-    const { roles = [] } = req.body;
-
-    if (!roles.length) {
-      return res.json({
-        roles: [],
-        story: null,
+    if (!actorProfileId || !collectionId) {
+      return res.status(400).json({
+        error: "Collection ID is required.",
       });
     }
 
-    const storyId = roles[0]?.item?.id;
+    const collection = await getCollectionById(collectionId);
 
-    if (!storyId) {
+    if (!collection) {
+      return res.status(404).json({
+        error: "Collection not found.",
+      });
+    }
+
+    if (collection.profileId !== actorProfileId) {
+      return res.status(403).json({
+        error: "You cannot manage access to this collection.",
+      });
+    }
+
+    const validRoles = ["reader", "editor", "commenter", "writer"];
+    const createdRoles = [];
+
+    const operations = roles.map(async (role) => {
+      const profileId = role?.profile?.id;
+
+      if (!profileId) return null;
+
+      // Preserve the collection owner.
+      if (profileId === actorProfileId || role.role === "owner") {
+        return null;
+      }
+
+      // Remove access.
+      if (role.role === "none") {
+        await prisma.roleToCollection.deleteMany({
+          where: {
+            profileId,
+            collectionId,
+          },
+        });
+
+        return null;
+      }
+
+      if (!validRoles.includes(role.role)) {
+        throw new Error("Invalid collection role.");
+      }
+
+      // Check whether this is a new assignment or pending request approval.
+      const existing = await prisma.roleToCollection.findUnique({
+        where: {
+          profileId_collectionId: {
+            profileId,
+            collectionId,
+          },
+        },
+      });
+
+      // Owner assignments are always approved.
+      const savedRole = await prisma.roleToCollection.upsert({
+        where: {
+          profileId_collectionId: {
+            profileId,
+            collectionId,
+          },
+        },
+        update: {
+          role: role.role,
+          approved: true,
+        },
+        create: {
+          profileId,
+          collectionId,
+          role: role.role,
+          approved: true,
+        },
+        include: {
+          profile: true,
+          collection: true,
+        },
+      });
+
+      // Notify new assignments and previously pending requests.
+      if (!existing || !existing.approved) {
+        createdRoles.push(savedRole);
+      }
+
+      return savedRole;
+    });
+
+    const newRoles = (await Promise.all(operations)).filter(Boolean);
+
+    // Notify users newly granted access or approved.
+    await Promise.all(
+      createdRoles.map(async (createdRole) => {
+        const title = "Collection Access";
+        const body = `You've been added as ${createdRole.role} to "${collection.title}"`;
+        const route = Paths.collection.createRoute(collectionId);
+
+        await Promise.all([
+          notifyUser({
+            profileId: createdRole.profileId,
+            type: "COLLECTION_ROLE_ADDED",
+            title,
+            body,
+            entityId: collectionId,
+            actorId: actorProfileId,
+            route,
+          }).catch((err) =>
+            console.error(
+              "[notifyUser] COLLECTION_ROLE_ADDED failed:",
+              err
+            )
+          ),
+
+          sendNotification(
+            createdRole.profileId,
+            title,
+            body,
+            {
+              type: "COLLECTION_ROLE_ADDED",
+              entityId: collectionId,
+              actorId: actorProfileId,
+              route,
+            }
+          ).catch((err) =>
+            console.error(
+              "[sendNotification] COLLECTION_ROLE_ADDED failed:",
+              err
+            )
+          ),
+        ]);
+      })
+    );
+
+    const updatedCollection = await getCollectionById(collectionId);
+
+    return res.json({
+      collection: updatedCollection,
+      roles: newRoles,
+    });
+  } catch (error) {
+    console.error("PUT /collection roles error:", error);
+
+    return res.status(500).json({
+      error: error.message || "Unable to update collection access.",
+    });
+  }
+});
+
+
+
+router.put("/story", authMiddleware, async (req, res) => {
+  try {
+    const { roles = [], storyId } = req.body;
+    const actorProfileId = req.user?.profiles?.[0]?.id;
+
+    if (!actorProfileId || !storyId) {
       return res.status(400).json({
         error: "Story ID is required.",
       });
     }
 
+    const story = await getStory(storyId);
+
+    if (!story) {
+      return res.status(404).json({
+        error: "Story not found.",
+      });
+    }
+
+    const storyOwnerId = story.authorId || story.author?.id;
+
+    if (storyOwnerId !== actorProfileId) {
+      return res.status(403).json({
+        error: "You cannot manage access to this story.",
+      });
+    }
+
+    const validRoles = ["reader", "editor", "commenter", "writer"];
     const createdRoles = [];
 
     const operations = roles.map(async (role) => {
       const profileId = role?.profile?.id;
-      const currentStoryId = role?.item?.id;
 
-      if (!profileId || !currentStoryId) {
+      if (!profileId) return null;
+
+      // Preserve the story owner.
+      if (profileId === actorProfileId || role.role === "owner") {
         return null;
       }
 
-      /*
-       * REVOKE ACCESS
-       */
+      // Revoke access.
       if (role.role === "none") {
         await prisma.roleToStory.deleteMany({
           where: {
             profileId,
-            storyId: currentStoryId,
+            storyId,
           },
         });
 
         return null;
       }
 
-      /*
-       * Check whether the relationship already exists.
-       */
+      if (!validRoles.includes(role.role)) {
+        throw new Error("Invalid story role.");
+      }
+
+      // Check whether this is a new assignment or pending request approval.
       const existing = await prisma.roleToStory.findUnique({
         where: {
           profileId_storyId: {
             profileId,
-            storyId: currentStoryId,
+            storyId,
           },
         },
       });
 
-      /*
-       * CREATE
-       */
-      if (!existing) {
-        const created = await prisma.roleToStory.create({
-          data: {
-            role: role.role,
-            profileId,
-            storyId: currentStoryId,
-          },
-          include: {
-            profile: true,
-            story: true,
-          },
-        });
-
-        createdRoles.push(created);
-
-        return created;
-      }
-
-      /*
-       * UPDATE
-       */
-      return prisma.roleToStory.update({
+      // Owner assignments are always approved.
+      const savedRole = await prisma.roleToStory.upsert({
         where: {
-          id: existing.id,
+          profileId_storyId: {
+            profileId,
+            storyId,
+          },
         },
-        data: {
+        update: {
           role: role.role,
+          approved: true,
+        },
+        create: {
+          profileId,
+          storyId,
+          role: role.role,
+          approved: true,
         },
         include: {
           profile: true,
           story: true,
         },
       });
+
+      // Notify new assignments and previously pending requests.
+      if (!existing || !existing.approved) {
+        createdRoles.push(savedRole);
+      }
+
+      return savedRole;
     });
 
-    const newRoles = await Promise.all(operations);
+    const newRoles = (await Promise.all(operations)).filter(Boolean);
 
-    const story = await getStory(storyId);
-
-    /*
-     * Notify only people who were newly granted access.
-     */
+    // Notify users newly granted access or approved.
     await Promise.all(
       createdRoles.map(async (createdRole) => {
-        const profileId = createdRole.profileId;
-        const type = createdRole.role;
-
         const title = "Story Access";
-        const body = `You've been added as ${type} to "${story.title}"`;
+        const body = `You've been added as ${createdRole.role} to "${story.title}"`;
         const route = Paths.page.createRoute(storyId);
 
         await Promise.all([
           notifyUser({
-            profileId,
+            profileId: createdRole.profileId,
             type: "STORY_ROLE_ADDED",
             title,
             body,
             entityId: storyId,
-            actorId: req.user.profiles[0].id,
+            actorId: actorProfileId,
             route,
           }).catch((err) =>
             console.error(
@@ -242,12 +321,17 @@ router.put("/story", authMiddleware, async (req, res) => {
             )
           ),
 
-          sendNotification(profileId, title, body, {
-            type: "STORY_ROLE_ADDED",
-            entityId: storyId,
-            actorId: req.user.profiles[0].id,
-            route,
-          }).catch((err) =>
+          sendNotification(
+            createdRole.profileId,
+            title,
+            body,
+            {
+              type: "STORY_ROLE_ADDED",
+              entityId: storyId,
+              actorId: actorProfileId,
+              route,
+            }
+          ).catch((err) =>
             console.error(
               "[sendNotification] STORY_ROLE_ADDED failed:",
               err
@@ -257,130 +341,380 @@ router.put("/story", authMiddleware, async (req, res) => {
       })
     );
 
+    const updatedStory = await getStory(storyId);
+
     return res.json({
-      roles: newRoles.filter(Boolean),
-      story,
+      roles: newRoles,
+      story: updatedStory,
     });
   } catch (error) {
-    console.log(error);
+    console.error("PUT /story roles error:", error);
 
     return res.status(500).json({
-      error,
+      error: error.message || "Unable to update story access.",
     });
   }
 });
 
 
+
+
+
 router.post("/story", authMiddleware, async (req, res) => {
-    let { type, profileId, storyId } = req.body;
-    try {
-        let role = await prisma.roleToStory.findFirst({
-            where: {
-                AND: [{ profileId: { equals: profileId } }, { storyId: { equals: storyId } }],
-            },
-            include: {
-                profile: true,
-            },
-        });
+  try {
+    const { type, profileId, storyId } = req.body;
 
-        const story = await getStory(storyId);
+    const actorProfileId = req.user?.profiles?.[0]?.id;
 
-        if (!role) {
-            role = await prisma.roleToStory.create({
-                data: {
-                    role: type,
-                    profile: { connect: { id: profileId } },
-                    story: { connect: { id: storyId } },
-                },
-                include: {
-                    profile: true,
-                },
-            });
-
-            await notifyUser({
-                profileId,
-                type: "STORY_ROLE_ADDED",
-                title: "Story Access",
-                body: `You've been added as ${type} to "${story.title}"`,
-                entityId: storyId,
-                actorId: req.user.profiles[0].id,
-                route: Paths.page.createRoute(storyId),
-            }).catch((err) =>
-                console.error("[notifyUser] STORY_ROLE_ADDED failed:", err)
-            );
-        }
-
-        res.json({ role, story });
-    } catch (err) {
-        console.log({ err });
-        res.status(409).json({ error: err });
+    if (!actorProfileId || !profileId || !storyId || !type) {
+      return res.status(400).json({
+        error: "Profile, story, and role are required.",
+      });
     }
+
+    if (!["reader", "editor", "commenter", "writer"].includes(type)) {
+      return res.status(400).json({
+        error: "Invalid story role.",
+      });
+    }
+
+    const story = await getStory(storyId);
+
+    if (!story) {
+      return res.status(404).json({
+        error: "Story not found.",
+      });
+    }
+
+    const ownerProfileId = story.authorId || story.author?.id;
+    const isOwner = actorProfileId === ownerProfileId;
+    const isSelfRequest = actorProfileId === profileId;
+
+    // Only the owner can assign roles to other people.
+    // Non-owners can only request access for themselves.
+    if (!isOwner && !isSelfRequest) {
+      return res.status(403).json({
+        error: "You cannot assign access to another profile.",
+      });
+    }
+
+    const approved = isOwner;
+
+    let role = await prisma.roleToStory.findUnique({
+      where: {
+        profileId_storyId: {
+          profileId,
+          storyId,
+        },
+      },
+      include: {
+        profile: true,
+      },
+    });
+
+    let shouldNotify = false;
+    let notificationType;
+    let recipientProfileId;
+
+    if (!role) {
+      role = await prisma.roleToStory.create({
+        data: {
+          role: type,
+          approved,
+          profile: { connect: { id: profileId } },
+          story: { connect: { id: storyId } },
+        },
+        include: {
+          profile: true,
+        },
+      });
+
+      shouldNotify = true;
+
+      if (approved) {
+        notificationType = "STORY_ROLE_ADDED";
+        recipientProfileId = profileId;
+      } else {
+        notificationType = "STORY_ACCESS_REQUEST";
+        recipientProfileId = ownerProfileId;
+      }
+    } else if (isOwner && !role.approved) {
+      // Owner is approving an existing request.
+      role = await prisma.roleToStory.update({
+        where: {
+          id: role.id,
+        },
+        data: {
+          role: type,
+          approved: true,
+        },
+        include: {
+          profile: true,
+        },
+      });
+
+      shouldNotify = true;
+      notificationType = "STORY_ACCESS_APPROVED";
+      recipientProfileId = profileId;
+    } else if (!isOwner && !role.approved) {
+      // Existing pending request. Allow the requester to update their requested role.
+      role = await prisma.roleToStory.update({
+        where: {
+          id: role.id,
+        },
+        data: {
+          role: type,
+        },
+        include: {
+          profile: true,
+        },
+      });
+    } else if (isOwner) {
+      // Existing approved role. Owner can change the assigned role.
+      role = await prisma.roleToStory.update({
+        where: {
+          id: role.id,
+        },
+        data: {
+          role: type,
+          approved: true,
+        },
+        include: {
+          profile: true,
+        },
+      });
+    }
+
+    if (shouldNotify && recipientProfileId) {
+      const title = "Story Access";
+      const body = approved
+        ? `You've been added as ${type} to "${story.title}"`
+        : `Someone requested access to "${story.title}"`;
+
+      const route = Paths.page.createRoute(storyId);
+
+      await Promise.all([
+        notifyUser({
+          profileId: recipientProfileId,
+          type: notificationType,
+          title,
+          body,
+          entityId: storyId,
+          actorId: actorProfileId,
+          route,
+        }).catch((err) =>
+          console.error("[notifyUser] Story role notification failed:", err)
+        ),
+
+        sendNotification(
+          recipientProfileId,
+          title,
+          body,
+          {
+            type: notificationType,
+            entityId: storyId,
+            actorId: actorProfileId,
+            route,
+          }
+        ).catch((err) =>
+          console.error("[sendNotification] Story role notification failed:", err)
+        ),
+      ]);
+    }
+
+    return res.json({ role, story });
+  } catch (error) {
+    console.error("[POST /role/story]", error);
+
+    return res.status(500).json({
+      error: error.message || "Unable to update story access.",
+    });
+  }
 });
+
 
 router.post("/collection", authMiddleware, async (req, res) => {
-    let { type, profileId, collectionId } = req.body;
-    try {
-        let role = await prisma.roleToCollection.findFirst({
-            where: {
-                AND: [{ profileId: { equals: profileId } }, { collectionId: { equals: collectionId } }],
-            },
-            include: {
-                profile: true,
-                collection: true,
-            },
-        });
+  try {
+    const { type, profileId, collectionId } = req.body;
 
-        if (!role) {
-            role = await prisma.roleToCollection.create({
-                data: {
-                    role: type,
-                    profile: { connect: { id: profileId } },
-                    collection: { connect: { id: collectionId } },
-                },
-                include: {
-                    profile: true,
-                    collection: true,
-                },
-            });
+    const actorProfileId = req.user?.profiles?.[0]?.id;
 
-            const col = await getCollectionById(collectionId);
-            const title = "Collection Access";
-            const body = `You've been added as ${type} to "${col.name}"`;
-            const route = Paths.collection.createRoute(col.id);
-
-            await Promise.all([
-                notifyUser({
-                    profileId,
-                    type: "COLLECTION_ROLE_ADDED",
-                    title,
-                    body,
-                    entityId: collectionId,
-                    actorId: req.user.profiles[0].id,
-                    route,
-                }).catch((err) =>
-                    console.error("[notifyUser] COLLECTION_ROLE_ADDED failed:", err)
-                ),
-                sendNotification(profileId, title, body, {
-                    type: "COLLECTION_ROLE_ADDED",
-                    entityId: collectionId,
-                    actorId: req.user.profiles[0].id,
-                    route,
-                }).catch((err) =>
-                    console.error("[sendNotification] COLLECTION_ROLE_ADDED failed:", err)
-                ),
-            ]);
-
-            return res.json({ role, collection: col });
-        } else {
-            // Role already exists — just return current state, no duplicate notification
-            const col = await getCollectionById(collectionId);
-            return res.json({ role, collection: col });
-        }
-    } catch (error) {
-        console.log({ error });
-        res.status(409).json({ error });
+    if (!actorProfileId || !profileId || !collectionId || !type) {
+      return res.status(400).json({
+        error: "Profile, collection, and role are required.",
+      });
     }
+
+    if (!["reader", "editor", "commenter", "writer"].includes(type)) {
+      return res.status(400).json({
+        error: "Invalid collection role.",
+      });
+    }
+
+    const col = await getCollectionById(collectionId);
+
+    if (!col) {
+      return res.status(404).json({
+        error: "Collection not found.",
+      });
+    }
+
+    const ownerProfileId = col.profileId;
+    const isOwner = actorProfileId === ownerProfileId;
+    const isSelfRequest = actorProfileId === profileId;
+
+    // Only the owner can assign roles to other people.
+    // Non-owners can only request access for themselves.
+    if (!isOwner && !isSelfRequest) {
+      return res.status(403).json({
+        error: "You cannot assign access to another profile.",
+      });
+    }
+
+    const approved = isOwner;
+
+    let role = await prisma.roleToCollection.findUnique({
+      where: {
+        profileId_collectionId: {
+          profileId,
+          collectionId,
+        },
+      },
+      include: {
+        profile: true,
+        collection: true,
+      },
+    });
+
+    let shouldNotify = false;
+    let notificationType;
+    let recipientProfileId;
+
+    if (!role) {
+      role = await prisma.roleToCollection.create({
+        data: {
+          role: type,
+          approved,
+          profile: { connect: { id: profileId } },
+          collection: { connect: { id: collectionId } },
+        },
+        include: {
+          profile: true,
+          collection: true,
+        },
+      });
+
+      shouldNotify = true;
+
+      if (approved) {
+        notificationType = "COLLECTION_ROLE_ADDED";
+        recipientProfileId = profileId;
+      } else {
+        notificationType = "COLLECTION_ACCESS_REQUEST";
+        recipientProfileId = ownerProfileId;
+      }
+    } else if (isOwner && !role.approved) {
+      // Owner is approving an existing request.
+      role = await prisma.roleToCollection.update({
+        where: {
+          id: role.id,
+        },
+        data: {
+          role: type,
+          approved: true,
+        },
+        include: {
+          profile: true,
+          collection: true,
+        },
+      });
+
+      shouldNotify = true;
+      notificationType = "COLLECTION_ACCESS_APPROVED";
+      recipientProfileId = profileId;
+    } else if (!isOwner && !role.approved) {
+      // Existing pending request. Allow the requester to update their requested role.
+      role = await prisma.roleToCollection.update({
+        where: {
+          id: role.id,
+        },
+        data: {
+          role: type,
+        },
+        include: {
+          profile: true,
+          collection: true,
+        },
+      });
+    } else if (isOwner) {
+      // Existing approved role. Owner can change the assigned role.
+      role = await prisma.roleToCollection.update({
+        where: {
+          id: role.id,
+        },
+        data: {
+          role: type,
+          approved: true,
+        },
+        include: {
+          profile: true,
+          collection: true,
+        },
+      });
+    }
+
+    if (shouldNotify && recipientProfileId) {
+      const title = "Collection Access";
+      const body = approved
+        ? `You've been added as ${type} to "${col.title}"`
+        : `Someone requested access to "${col.title}"`;
+
+      const route = Paths.collection.createRoute(collectionId);
+
+      await Promise.all([
+        notifyUser({
+          profileId: recipientProfileId,
+          type: notificationType,
+          title,
+          body,
+          entityId: collectionId,
+          actorId: actorProfileId,
+          route,
+        }).catch((err) =>
+          console.error("[notifyUser] Collection role notification failed:", err)
+        ),
+
+        sendNotification(
+          recipientProfileId,
+          title,
+          body,
+          {
+            type: notificationType,
+            entityId: collectionId,
+            actorId: actorProfileId,
+            route,
+          }
+        ).catch((err) =>
+          console.error("[sendNotification] Collection role notification failed:", err)
+        ),
+      ]);
+    }
+
+    const updatedCollection = await getCollectionById(collectionId);
+
+    return res.json({
+      role,
+      collection: updatedCollection,
+    });
+  } catch (error) {
+    console.error("[POST /role/collection]", error);
+
+    return res.status(500).json({
+      error: error.message || "Unable to update collection access.",
+    });
+  }
 });
+
 
     router.delete("/collection/:id",authMiddleware,async(req,res)=>{
      
