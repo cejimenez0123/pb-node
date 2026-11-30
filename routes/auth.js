@@ -8,8 +8,7 @@ const applicationConfirmationTemplate = require("../html/applicationConfirmation
 const createApprovalToken = require("../utils/createApprovalToken");
 const approvalTemplate = require("../html/approvalTemplate");
 const admin = require("../google/firebaseAdmin");
-const newsletterSurveyTemplate = require('../html/newsletterSurveyTemplate');
-const subscriptionConfirmation = require('../html/subscriptionConfirmation');
+
 const feedbackTemplate = require('../html/feedbackTemplate');
 const applyTemplate = require('../html/applyTemplate');
 const { Resend } = require('resend');
@@ -24,6 +23,9 @@ const createNewProfileForUser = require("../utils/createNewProfileForUser");
 const { SPRINT_SLOTS } = require('../cron/sprint');
 const requireModerator = require('../middleware/requireModeration');
 const profileSetUpTemplate = require('../html/profileSetUpTemplate');
+const deleteProfile = require('../utils/deleteProfile');
+const { requestAccountDeletion, cancelAccountDeletion } = require('./requestAccountDeletion');
+// const deleteProfile = require('../utils/deleteProfile');
 
  const CURRENT_TERMS_VERSION = "2026-07-01";
 module.exports = function (authMiddleware){
@@ -33,81 +35,7 @@ module.exports = function (authMiddleware){
       
       res.json({user:req.user})
     })
-    async function deleteProfile(id){
-        await prisma.hashtagCollection.deleteMany({where:{
-          profileId:{
-              equals:id
-          }
-      }})
-   
-      await prisma.hashtagComment.updateMany({where:{
-          profileId:{
-              equals:id
-          }
-      },data:{
-        profileId:null
-      }})
-      await prisma.hashtagStory.deleteMany({where:{
-          profileId:{
-              equals:id
-          }
-      }})
-       await prisma.userStoryLike.deleteMany({where:{
-          profileId:{equals:id}
-        }})
-       await prisma.userStoryHistory.deleteMany({where:{
-          profileId:{equals:id}
-      }})
-      await prisma.roleToCollection.deleteMany({where:{
-        profileId:{
-          equals:id
-        }
-      }})
-      await prisma.roleToStory.deleteMany({where:{
-        profileId:{
-          equals:id
-        }
-      }})
-      await prisma.comment.updateMany({where:{
-        profileId:{
-          equals:id
-        }
-      },data:{profileId:null}})
-   await prisma.userCollectionHistory.deleteMany({where:{
-        profileId:{equals:id}
-    }})
-   await prisma.profileToCollection.deleteMany({where:{profileId:{
-      equals:id
-    }}})
-    await prisma.collectionToCollection.deleteMany({where:{
-      profileId:{
-        equals:id
-      }
-    }})
-    await prisma.storyToCollection.deleteMany({where:{
-      profileId:{
-        equals:id
-      }
-    }})
-    let followsId = await prisma.follow.deleteMany({where:{
-      OR:[{followerId:{
-          equals:id
-      }},{followingId:{
-          equals:id
-      }}]
-  }})
-      let profColsId = await prisma.collection.deleteMany({where:{profileId:{
-                  equals:id
-              }}})
-           let profStoriesId = await prisma.story.deleteMany({where:{authorId:{
-                  equals:id
-              }}})
-              
-     
-         return 
-     
-   }
-
+ 
     router.put("/subscription",async(req,res)=>{
       try{
      
@@ -877,25 +805,47 @@ router.get("/review", async (req, res) => {
 
 
 
-      router.delete("/",authMiddleware,async(req,res)=>{
-        try{
-        const userId = req.user.id
-        const profile = req.user.profiles[0]
-        await prisma.referral.deleteMany({where:{
-          createdById:{
-            equals:userId,
-          }
-        }})
-     await deleteProfile(profile.id)
-     await prisma.user.delete({where:{
-      id:userId
-     }})
-     res.json({message:"Delete Successss"})
-        }catch(err){
-          console.log(err)
-          res.status(409).json({error:err})
-        }
-      })
+
+router.post("/cancel", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const result = await cancelAccountDeletion(userId);
+
+    return res.status(200).json({
+      message: result.cancelled
+        ? "Account deletion cancelled."
+        : "No pending account deletion.",
+      cancelled: result.cancelled,
+    });
+  } catch (err) {
+    console.error("Account deletion cancellation failed:", err);
+
+    return res.status(409).json({
+      error: err.message || "Unable to cancel account deletion.",
+    });
+  }
+});
+router.delete("/", authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const result = await requestAccountDeletion(userId);
+
+    return res.status(200).json({
+      message: "Account deletion scheduled.",
+      deletionRequestedAt: result.deletionRequestedAt,
+      deletionScheduledFor: result.deletionScheduledFor,
+      alreadyPending: result.alreadyPending,
+    });
+  } catch (err) {
+    console.error("Account deletion request failed:", err);
+
+    return res.status(409).json({
+      error: err.message || "Unable to request account deletion.",
+    });
+  }
+});
 
 router.post('/use-referral', async (req, res) => {
 const {

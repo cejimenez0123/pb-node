@@ -7,54 +7,54 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-
-
 model User {
-  id                String            @id @default(auto()) @map("_id") @db.ObjectId
-  email             String            @unique
-  preferredName     String            @default("")
-  googleId          String?
-  userGroups        UserGroup[]
-  uId               String?
-  subscription      SubscriptionLevel @default(basic)
-  password          String?
-  igHandle           String?
-  devices DeviceToken[]
-  referredBy        Referral?         @relation(name: "ReferredByUser", fields: [referredById], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  referredById      String?           @db.ObjectId
-  referralUses      ReferralUse[]
-  emailFrequency    Int?              @default(7)
-  referrals         Referral[]        @relation(name: "UserReferrals")
-  lastEmailed       DateTime?         @default(now())
-  profiles          Profile[]
-  lastLogin         DateTime?         @default(now())
-  termsAcceptedAt   DateTime?
-  termsVersion      String?
-  isBanned          Boolean           @default(false)
-  bannedAt          DateTime?
-  bannedReason      String?
-  verified          Boolean           @default(false)
+  id              String            @id @default(auto()) @map("_id") @db.ObjectId
+  email           String            @unique
+  preferredName   String            @default("")
+  googleId        String?
+  userGroups      UserGroup[]
+  uId             String?
+  subscription    SubscriptionLevel @default(basic)
+  password        String?
+  igHandle        String?
+  devices         DeviceToken[]
+  referredBy      Referral?         @relation(name: "ReferredByUser", fields: [referredById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  referredById    String?           @db.ObjectId
+  referralUses    ReferralUse[]
+  emailFrequency  Int?              @default(7)
+  referrals       Referral[]        @relation(name: "UserReferrals")
+  lastEmailed     DateTime?         @default(now())
+  profiles        Profile[]
+  lastLogin       DateTime?         @default(now())
+  termsAcceptedAt DateTime?
+  termsVersion    String?
+  isBanned        Boolean           @default(false)
+  bannedAt        DateTime?
+  bannedReason    String?
+  verified        Boolean           @default(false)
 
-  applicationStatus ApplicationStatus @default(PENDING)
-
-  created           DateTime?         @default(now())
+  applicationStatus    ApplicationStatus @default(PENDING)
+  deletionRequestedAt  DateTime?
+  deletionScheduledFor DateTime?
+  created              DateTime?         @default(now())
 }
 
 model Report {
   id                String    @id @default(auto()) @map("_id") @db.ObjectId
-  reporterProfileId String    @db.ObjectId
-  reporterProfile   Profile   @relation("ReportsFiled", fields: [reporterProfileId], references: [id])
-  reportedProfileId String    @db.ObjectId
-  reportedProfile   Profile   @relation("ReportsReceived", fields: [reportedProfileId], references: [id])
-  contentType       String // "comment" | "profile" | "story" | "collection"
+  reporterProfileId String?   @db.ObjectId
+  reporterProfile   Profile?  @relation("ReportsFiled", fields: [reporterProfileId], references: [id])
+  reportedProfileId String?   @db.ObjectId
+  reportedProfile   Profile?  @relation("ReportsReceived", fields: [reportedProfileId], references: [id])
+  contentType       String
   contentId         String
   reason            String
-    reasonDetails     String?
-  status            String    @default("pending") // pending | actioned | dismissed
+  reasonDetails     String?
+  status            String    @default("pending")
   createdAt         DateTime  @default(now())
   resolvedAt        DateTime?
   resolvedBy        String?
 }
+
 model Block {
   id               String    @id @default(auto()) @map("_id") @db.ObjectId
   blockerProfileId String    @db.ObjectId
@@ -69,34 +69,35 @@ model Block {
 
   @@unique([blockerProfileId, blockedProfileId])
 }
+
 model Story {
-  id               String              @id @default(auto()) @map("_id") @db.ObjectId
+  id               String      @id @default(auto()) @map("_id") @db.ObjectId
   title            String
-  data             String              @default("")
-  description      String              @default("")
-  isPrivate        Boolean             @default(true)
-  authorId         String?             @db.ObjectId
-  author           Profile?            @relation(fields: [authorId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  commentable      Boolean? @default(true)
-  status           StoryStatus         @default(draft)
-  priority         Int?                @default(0)
+  data             String      @default("")
+  description      String      @default("")
+  isPrivate        Boolean     @default(true)
+  authorId         String?     @db.ObjectId
+  author           Profile?    @relation(fields: [authorId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  commentable      Boolean?    @default(true)
+  status           StoryStatus @default(draft)
+  priority         Int?        @default(0)
   googleCalendarId String?
-  approvalScore    Int                 @default(0)
+  approvalScore    Int         @default(0)
 
   feedbackRequestedAt DateTime?
 
-  storyLikes       UserStoryLike[]
-  storyHistory     UserStoryHistory[]
-  betaReaders      RoleToStory[]
-  comments         Comment[]
-  hashtags         HashtagStory[]
-  type             StoryType           @default(html)
-  collections      StoryToCollection[]
+  storyLikes   UserStoryLike[]
+  storyHistory UserStoryHistory[]
+  betaReaders  RoleToStory[]
+  comments     Comment[]
+  hashtags     HashtagStory[]
+  type         StoryType           @default(html)
+  collections  StoryToCollection[]
 
-  photos           Photo[]
+  photos Photo[]
 
-  updated          DateTime            @default(now())
-  created          DateTime            @default(now())
+  updated DateTime @default(now())
+  created DateTime @default(now())
 
   @@index([updated])
   @@index([created])
@@ -128,9 +129,11 @@ model Location {
 model Referral {
   id String @id @default(auto()) @map("_id") @db.ObjectId
 
-  createdBy   User   @relation("UserReferrals", fields: [createdById], references: [id])
-  createdById String @db.ObjectId
+  // Creator can be deleted without deleting the referral.
+  createdBy   User?   @relation("UserReferrals", fields: [createdById], references: [id])
+  createdById String? @db.ObjectId
 
+  // Users who joined through this referral.
   users User[] @relation("ReferredByUser")
 
   usageCount Int @default(0)
@@ -148,19 +151,20 @@ model ReferralUse {
   referralId String   @db.ObjectId
   referral   Referral @relation(fields: [referralId], references: [id])
 
-  userId String @db.ObjectId
-  user   User   @relation(fields: [userId], references: [id])
+  // Retain the usage record even if the referred user deletes their account.
+  userId String? @db.ObjectId
+  user   User?   @relation(fields: [userId], references: [id])
 
   createdAt DateTime @default(now())
 
-  @@unique([referralId, userId])
+  @@index([referralId, userId])
 }
 
 model Profile {
-  id                String  @id @default(auto()) @map("_id") @db.ObjectId
-  profilePic        String?
-  profilePictureId  String? @db.ObjectId
-  username   String? @unique
+  id               String  @id @default(auto()) @map("_id") @db.ObjectId
+  profilePic       String?
+  profilePictureId String? @db.ObjectId
+  username         String? @unique
 
   profileToCollections    ProfileToCollection[]
   selfStatement           String                   @default("")
@@ -177,7 +181,7 @@ model Profile {
   isAdmin                 Boolean                  @default(false)
   isPrivate               Boolean?
   messages                Message[]
-  photos Photo[]
+  photos                  Photo[]
   followedHashtags        HashtagFollower[]
   hashtags                HashtagStory[]
   hashtagCollections      HashtagCollection[]
@@ -217,8 +221,8 @@ model HashtagCollection {
   hashtagId    String     @db.ObjectId
   hashtag      Hashtag    @relation(fields: [hashtagId], references: [id])
   collectionId String     @db.ObjectId
-  profileId    String     @db.ObjectId
-  profile      Profile    @relation(fields: [profileId], references: [id])
+  profileId    String?    @db.ObjectId
+  profile      Profile?   @relation(fields: [profileId], references: [id])
   collection   Collection @relation(fields: [collectionId], references: [id])
   created      DateTime?  @default(now())
 }
@@ -317,9 +321,8 @@ model Notification {
 model RoleToCollection {
   id String @id @default(auto()) @map("_id") @db.ObjectId
 
-  profileId String  @db.ObjectId
-  profile   Profile @relation(fields: [profileId], references: [id])
-
+  profileId    String?     @db.ObjectId
+  profile      Profile?    @relation(fields: [profileId], references: [id])
   collectionId String?     @db.ObjectId
   collection   Collection? @relation(fields: [collectionId], references: [id])
 
@@ -365,27 +368,25 @@ model RoleToStory {
   @@unique([profileId, storyId])
 }
 
-
 enum DeviceNotificationSlot {
   MORNING
   MIDDAY
   AFTERNOON
 }
 
-
 model DeviceToken {
-  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  id String @id @default(auto()) @map("_id") @db.ObjectId
 
   // A device can register before the person has an account.
-  userId    String?  @db.ObjectId
-  user      User?    @relation(fields: [userId], references: [id])
+  userId String? @db.ObjectId
+  user   User?   @relation(fields: [userId], references: [id])
 
   // A device can exist before the user creates a profile.
   profileId String?  @db.ObjectId
   profile   Profile? @relation(fields: [profileId], references: [id])
 
-  token     String   @unique
-  platform  Platform @default(ios)
+  token    String   @unique
+  platform Platform @default(ios)
 
   // The original registration time determines the reminder slot.
   createdAt DateTime @default(now())
@@ -403,10 +404,7 @@ enum NotificationSlot {
   AFTERNOON
   EVENING
   NIGHT
-  
 }
-
-
 
 enum Role {
   owner
@@ -441,8 +439,8 @@ model Comment {
   anchorText String?
   profileId  String?          @db.ObjectId
   profile    Profile?         @relation(fields: [profileId], references: [id])
-  storyId    String           @db.ObjectId
-  story      Story            @relation(fields: [storyId], references: [id])
+  storyId    String?          @db.ObjectId
+  story      Story?           @relation(fields: [storyId], references: [id])
   parentId   String?          @db.ObjectId
   parent     Comment?         @relation(name: "ChildToParent", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   hashtags   HashtagComment[]
@@ -468,7 +466,7 @@ model Collection {
   hashtags            HashtagCollection[]
   chat                Chat?                    @relation(fields: [chatId], references: [id])
   chatId              String?                  @db.ObjectId
-  isWorkshop Boolean @default(false)
+  isWorkshop          Boolean                  @default(false)
   type                CollectionType?          @default(book)
   isGlobal            Boolean                  @default(true)
   followersAre        Role?                    @default(commenter)
@@ -504,7 +502,7 @@ model CollectionToCollection {
   profileId          String?    @db.ObjectId
   profile            Profile?   @relation(fields: [profileId], references: [id])
 
-  created            DateTime?  @default(now())
+  created DateTime? @default(now())
 }
 
 model UserStoryLike {
@@ -525,30 +523,28 @@ model UserStoryHistory {
   created   DateTime? @default(now())
 }
 
-
 model Photo {
-  id              String   @id @default(auto()) @map("_id") @db.ObjectId
-  profileId       String   @db.ObjectId
-  Profile Profile   @relation(fields: [profileId], references: [id])   
-  storyId   String? @db.ObjectId
-  story     Story? @relation(fields: [storyId], references: [id])
-  data            Bytes
-  filename        String?
-  mimeType        String
-  size            Int
-  purpose         String   @default("general")
-  source          String   @default("mongodb")
-  originalUrl     String? 
-  originalPath    String?
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  profileId    String?  @db.ObjectId
+  Profile      Profile? @relation(fields: [profileId], references: [id])
+  storyId      String?  @db.ObjectId
+  story        Story?   @relation(fields: [storyId], references: [id])
+  data         Bytes
+  filename     String?
+  mimeType     String
+  size         Int
+  purpose      String   @default("general")
+  source       String   @default("mongodb")
+  originalUrl  String?
+  originalPath String?
 
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([profileId])
   @@index([storyId])
   @@index([purpose])
 }
-
 
 enum CollectionType {
   feedback
@@ -641,10 +637,9 @@ model Campaign {
   @@map("campaigns")
 }
 
-
 enum ApplicationStatus {
   PENDING
   SUBMITTED
-    APPROVED
+  APPROVED
   EMAIL_FAILED
 }
