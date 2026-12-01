@@ -1368,7 +1368,490 @@ router.get("/profile/:id/public", async (req, res) => {
   }
 });
 
+router.get("/:id/feed", optionalAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const profileId = req.user?.profiles?.[0]?.id;
 
+    const skip = Math.max(
+      0,
+      Number.parseInt(req.query.skip, 10) || 0
+    );
+
+    const parsedTake = Number.parseInt(req.query.take, 10);
+    const take = Number.isFinite(parsedTake)
+      ? Math.min(Math.max(parsedTake, 1), 50)
+      : 12;
+
+    // --------------------------------------------------
+    // 1. Fetch root collection
+    // --------------------------------------------------
+
+    const rootCollection = await prisma.collection.findUnique({
+      where: { id },
+      include: {
+        roles: true,
+      },
+    });
+
+    if (!rootCollection) {
+      return res.status(404).json({
+        error: "Collection not found.",
+      });
+    }
+
+    // --------------------------------------------------
+    // 2. Access helpers
+    // --------------------------------------------------
+
+    const getCollectionAccess = (collection) => {
+      if (!collection) return false;
+
+      if (profileId && collection.profileId === profileId) {
+        return true;
+      }
+
+      if (
+        profileId &&
+        collection.roles?.some(
+          (entry) =>
+            entry.profileId === profileId &&
+            entry.approved === true
+        )
+      ) {
+        return true;
+      }
+
+      return collection.isPrivate !== true;
+    };
+
+    const getStoryAccess = (story, roles = []) => {
+      if (!story) return false;
+
+      if (profileId && story.authorId === profileId) {
+        return true;
+      }
+
+      if (
+        profileId &&
+        roles.some(
+          (entry) =>
+            entry.profileId === profileId &&
+            entry.approved === true
+        )
+      ) {
+        return true;
+      }
+
+      return story.isPrivate !== true;
+    };
+
+    const getAccessInfo = (records, canView, ownerId) => {
+      const userRole = profileId
+        ? records?.find(
+            (entry) => entry.profileId === profileId
+          )
+        : null;
+
+      let status = "none";
+
+      if (ownerId && profileId === ownerId) {
+        status = "owner";
+      } else if (userRole?.approved) {
+        status = "approved";
+      } else if (userRole && !userRole.approved) {
+        status = "pending";
+      } else if (canView) {
+        status = "public";
+      }
+
+      return {
+        canView,
+        canRequest:
+          Boolean(profileId) &&
+          !canView &&
+          status !== "pending",
+        status,
+      };
+    };
+
+    // --------------------------------------------------
+    // 3. Check root access
+    // --------------------------------------------------
+
+    const rootCanView = getCollectionAccess(rootCollection);
+
+    if (!rootCanView) {
+      return res.status(403).json({
+        error: "You cannot access this collection.",
+      });
+    }
+
+    // --------------------------------------------------
+    // 4. Find all nested collection IDs
+    // --------------------------------------------------
+
+    const visited = new Set([id]);
+    let frontier = [id];
+
+    while (frontier.length) {
+      const relationships =
+        await prisma.collectionToCollection.findMany({
+          where: {
+            parentCollectionId: {
+              in: frontier,
+            },
+          },
+          select: {
+            childCollectionId: true,
+          },
+        });
+
+      const nextFrontier = [];
+
+      for (const relationship of relationships) {
+        const childId = relationship.childCollectionId;
+
+        if (!childId || visited.has(childId)) continue;
+
+        visited.add(childId);
+        nextFrontier.push(childId);
+      }
+
+      frontier = nextFrontier;
+    }
+
+    // --------------------------------------------------
+    // 5. Fetch collections and their stories
+    // --------------------------------------------------
+
+    const collections = await prisma.collection.findMany({
+      where: {
+        id: {
+          in: [...visited],
+        },
+      },
+      include: {
+        roles: true,
+        storyIdList: {
+          include: {
+            story: {
+              include: {
+                author: {
+                  select: {
+                    id: true,
+                    username: true,
+                    profilePic: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    // --------------------------------------------------
+    // 6. Fetch story access relationships
+    // --------------------------------------------------
+
+    const storyIds = [
+      ...new Set(
+        collections.flatMap((collection) =>
+          (collection.storyIdList || [])
+            .map((relationship) => relationship.story?.id)
+            .filter(Boolean)
+        )
+      ),
+    ];
+
+    const storyRoles = storyIds.length
+      ? await prisma.roleToStory.findMany({
+          where: {
+            storyId: {
+              in: storyIds,
+            },
+          },
+          select: {
+            storyId: true,
+            profileId: true,
+            role: true,
+            approved: true,
+          },
+        })
+      : [];
+
+    const storyRolesById = new Map();
+
+    for (const role of storyRoles) {
+      const existing = storyRolesById.get(role.storyId) || [];
+
+      existing.push(role);
+
+      storyRolesById.set(role.storyId, existing);
+    }
+
+    const getStoryRoles = (storyId) =>
+      storyRolesById.get(storyId) || [];
+
+    // --------------------------------------------------
+    // 7. Build preview representations
+    // --------------------------------------------------
+
+    const createStoryPreview = (story, access) => ({
+      id: story.id,
+      title: story.title,
+      authorId: story.authorId,
+      author: story.author,
+      isPrivate: story.isPrivate,
+      created: story.created,
+      updated: story.updated,
+      isPreview: true,
+      access,
+    });
+
+    const createCollectionPreview = (collection, access) => ({
+      id: collection.id,
+      title: collection.title,
+      purpose: collection.purpose,
+      type: collection.type,
+      isPrivate: collection.isPrivate,
+      profileId: collection.profileId,
+      created: collection.created,
+      updated: collection.updated,
+
+      // Preserve the existing relationship shape,
+      // but never expose restricted story content.
+
+      storyIdList: (collection.storyIdList || [])
+        .filter((relationship) => relationship?.story)
+        .map((relationship) => {
+          const story = relationship.story;
+
+          const storyAccess = getAccessInfo(
+            getStoryRoles(story.id),
+            false,
+            story.authorId
+          );
+
+          return {
+            ...relationship,
+            story: createStoryPreview(story, {
+              ...storyAccess,
+              canView: false,
+              canRequest: Boolean(profileId) &&
+                storyAccess.status !== "pending",
+            }),
+          };
+        }),
+
+      roles: [],
+      isPreview: true,
+      access,
+    });
+
+    // --------------------------------------------------
+    // 8. Build feed
+    // --------------------------------------------------
+
+    const feed = [];
+    const seenCollections = new Set();
+    const storyItemsById = new Map();
+
+    for (const collection of collections) {
+      const isRoot = collection.id === id;
+
+      // Root is already authorized.
+      // Nested collections can appear as previews
+      // through an accessible root collection.
+
+      const canViewCollection = getCollectionAccess(collection);
+
+      const collectionAccess = getAccessInfo(
+        collection.roles || [],
+        canViewCollection,
+        collection.profileId
+      );
+
+      // ------------------------------------------------
+      // Add nested collections
+      // ------------------------------------------------
+
+      if (isRoot || seenCollections.has(collection.id)) {
+        // Continue to story processing below.
+      } else {
+        seenCollections.add(collection.id);
+
+        const type = String(collection.type || "").toLowerCase();
+
+        const kind =
+          type === "book"
+            ? "book"
+            : ["library", "archive"].includes(type)
+              ? "collection"
+              : "room";
+
+        const content = canViewCollection
+          ? {
+              ...collection,
+
+              // Only approved relationships are exposed.
+              roles: (collection.roles || []).filter(
+                (role) => role.approved === true
+              ),
+
+              // Sanitize restricted stories even inside
+              // an otherwise accessible collection.
+              storyIdList: (collection.storyIdList || [])
+                .filter((relationship) => relationship?.story)
+                .map((relationship) => {
+                  const story = relationship.story;
+                  const roles = getStoryRoles(story.id);
+
+                  const canViewStory = getStoryAccess(
+                    story,
+                    roles
+                  );
+
+                  const access = getAccessInfo(
+                    roles,
+                    canViewStory,
+                    story.authorId
+                  );
+
+                  return {
+                    ...relationship,
+                    story: canViewStory
+                      ? {
+                          ...story,
+                          isPreview: false,
+                          access,
+                        }
+                      : createStoryPreview(story, access),
+                  };
+                }),
+
+              isPreview: false,
+              access: collectionAccess,
+            }
+          : createCollectionPreview(
+              collection,
+              collectionAccess
+            );
+
+        feed.push({
+          kind,
+          content,
+          updated: collection.updated || collection.created || null,
+        });
+      }
+
+      // ------------------------------------------------
+      // Add stories
+      // ------------------------------------------------
+
+      for (const relationship of collection.storyIdList || []) {
+        const story = relationship?.story;
+
+        if (!story?.id) continue;
+
+        const roles = getStoryRoles(story.id);
+
+        // A story inside a restricted collection is
+        // presented as a preview through that collection,
+        // even if the story has independent public status.
+
+        const canViewStory =
+          canViewCollection &&
+          getStoryAccess(story, roles);
+
+        const access = getAccessInfo(
+          roles,
+          canViewStory,
+          story.authorId
+        );
+
+        const content = canViewStory
+          ? {
+              ...story,
+              isPreview: false,
+              access,
+            }
+          : createStoryPreview(story, {
+              ...access,
+              canView: false,
+              canRequest:
+                Boolean(profileId) &&
+                access.status !== "pending",
+            });
+
+        const existing = storyItemsById.get(story.id);
+
+        const item = {
+          kind: "page",
+          content,
+          updated: story.updated || story.created || null,
+          sourceCollectionId: collection.id,
+        };
+
+        // If the same story appears in multiple collections,
+        // prefer its full representation over a preview.
+
+        if (!existing || (!existing.content.isPreview && content.isPreview)) {
+          if (!existing || existing.content.isPreview) {
+            storyItemsById.set(story.id, item);
+          }
+        } else if (existing.content.isPreview && !content.isPreview) {
+          storyItemsById.set(story.id, item);
+        }
+      }
+    }
+
+    feed.push(...storyItemsById.values());
+
+    // --------------------------------------------------
+    // 9. Chronological sorting
+    // --------------------------------------------------
+
+    feed.sort((a, b) => {
+      const aDate = new Date(a.updated || 0).getTime();
+      const bDate = new Date(b.updated || 0).getTime();
+
+      if (bDate !== aDate) return bDate - aDate;
+
+      return String(a.content?.id || "").localeCompare(
+        String(b.content?.id || "")
+      );
+    });
+
+    // --------------------------------------------------
+    // 10. Pagination
+    // --------------------------------------------------
+
+    const totalCount = feed.length;
+    const items = feed.slice(skip, skip + take);
+
+    return res.status(200).json({
+      items,
+      totalCount,
+      skip,
+      take,
+      hasMore: skip + take < totalCount,
+    });
+
+  } catch (error) {
+    console.error("GET COLLECTION FEED ERROR:", {
+      message: error.message,
+      code: error.code,
+      meta: error.meta,
+      stack: error.stack,
+    });
+
+    return res.status(500).json({
+      error: "Unable to load collection feed.",
+    });
+  }
+});
 router.get("/:id/feed/stories", withBlocks, async (req, res) => {
   try {
     const id = req.params.id;
@@ -1914,7 +2397,65 @@ const otherCols = libraries.filter(book=>book.priority<90)
     }
     })
  
+router.get(
+  '/col/:id/access',
+  authMiddleware,
+  async (req, res) => {
+    try {
+      const { id } = req.params;
 
+      if (!req.user?.profiles?.length) {
+        return res.status(401).json({
+          error: 'Unauthorized',
+        });
+      }
+
+      const currentProfile = req.user.profiles[0];
+
+      const collection = await prisma.collection.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          title: true,
+          profileId: true,
+          isPrivate: true,
+          isOpenCollaboration: true,
+          followersAre: true,
+          type: true,
+          profile: true,
+          roles: {
+            where: {
+              profileId: currentProfile.id,
+            },
+            select: {
+              id: true,
+              role: true,
+              profileId: true,
+            },
+          },
+        },
+      });
+
+      if (!collection) {
+        return res.status(404).json({
+          error: 'Collection not found',
+        });
+      }
+
+      return res.json({
+        collection,
+        role: collection.roles?.[0] ?? null,
+      });
+
+    } catch (error) {
+      console.error('Error fetching collection access:', error);
+
+      return res.status(500).json({
+        error: 'Failed to fetch collection access',
+      });
+    }
+  }
+);
 
 router.get('/col/:id/protected', authMiddleware, async (req, res) => {
   try {
@@ -1944,9 +2485,12 @@ router.get('/col/:id/protected', authMiddleware, async (req, res) => {
         (r) => r?.profileId === currentProfile.id
       );
 
-      if (found && sightArr.includes(found.role)) {
-        return res.json({ collection });
-      }
+ if (
+  found?.approved == true &&
+  sightArr.includes(found.role)
+) {
+  return res.json({ collection });
+}
     }
 
     // ---------- PUBLIC ----------
@@ -1972,9 +2516,12 @@ router.get('/col/:id/protected', authMiddleware, async (req, res) => {
           (r) => r?.profileId === currentProfile.id
         );
 
-        if (found && sightArr.includes(found.role)) {
-          return res.json({ collection });
-        }
+    if (
+  found?.approved == true &&
+  sightArr.includes(found.role)
+) {
+  return res.json({ collection });
+}
       }
     }
 
@@ -3800,490 +4347,7 @@ objectID:data.id
     }
     })
     
-router.get("/:id/feed", optionalAuth, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const profileId = req.user?.profiles?.[0]?.id;
 
-    const skip = Math.max(
-      0,
-      Number.parseInt(req.query.skip, 10) || 0
-    );
-
-    const parsedTake = Number.parseInt(req.query.take, 10);
-    const take = Number.isFinite(parsedTake)
-      ? Math.min(Math.max(parsedTake, 1), 50)
-      : 12;
-
-    // --------------------------------------------------
-    // 1. Fetch root collection
-    // --------------------------------------------------
-
-    const rootCollection = await prisma.collection.findUnique({
-      where: { id },
-      include: {
-        roles: true,
-      },
-    });
-
-    if (!rootCollection) {
-      return res.status(404).json({
-        error: "Collection not found.",
-      });
-    }
-
-    // --------------------------------------------------
-    // 2. Access helpers
-    // --------------------------------------------------
-
-    const getCollectionAccess = (collection) => {
-      if (!collection) return false;
-
-      if (profileId && collection.profileId === profileId) {
-        return true;
-      }
-
-      if (
-        profileId &&
-        collection.roles?.some(
-          (entry) =>
-            entry.profileId === profileId &&
-            entry.approved === true
-        )
-      ) {
-        return true;
-      }
-
-      return collection.isPrivate !== true;
-    };
-
-    const getStoryAccess = (story, roles = []) => {
-      if (!story) return false;
-
-      if (profileId && story.authorId === profileId) {
-        return true;
-      }
-
-      if (
-        profileId &&
-        roles.some(
-          (entry) =>
-            entry.profileId === profileId &&
-            entry.approved === true
-        )
-      ) {
-        return true;
-      }
-
-      return story.isPrivate !== true;
-    };
-
-    const getAccessInfo = (records, canView, ownerId) => {
-      const userRole = profileId
-        ? records?.find(
-            (entry) => entry.profileId === profileId
-          )
-        : null;
-
-      let status = "none";
-
-      if (ownerId && profileId === ownerId) {
-        status = "owner";
-      } else if (userRole?.approved) {
-        status = "approved";
-      } else if (userRole && !userRole.approved) {
-        status = "pending";
-      } else if (canView) {
-        status = "public";
-      }
-
-      return {
-        canView,
-        canRequest:
-          Boolean(profileId) &&
-          !canView &&
-          status !== "pending",
-        status,
-      };
-    };
-
-    // --------------------------------------------------
-    // 3. Check root access
-    // --------------------------------------------------
-
-    const rootCanView = getCollectionAccess(rootCollection);
-
-    if (!rootCanView) {
-      return res.status(403).json({
-        error: "You cannot access this collection.",
-      });
-    }
-
-    // --------------------------------------------------
-    // 4. Find all nested collection IDs
-    // --------------------------------------------------
-
-    const visited = new Set([id]);
-    let frontier = [id];
-
-    while (frontier.length) {
-      const relationships =
-        await prisma.collectionToCollection.findMany({
-          where: {
-            parentCollectionId: {
-              in: frontier,
-            },
-          },
-          select: {
-            childCollectionId: true,
-          },
-        });
-
-      const nextFrontier = [];
-
-      for (const relationship of relationships) {
-        const childId = relationship.childCollectionId;
-
-        if (!childId || visited.has(childId)) continue;
-
-        visited.add(childId);
-        nextFrontier.push(childId);
-      }
-
-      frontier = nextFrontier;
-    }
-
-    // --------------------------------------------------
-    // 5. Fetch collections and their stories
-    // --------------------------------------------------
-
-    const collections = await prisma.collection.findMany({
-      where: {
-        id: {
-          in: [...visited],
-        },
-      },
-      include: {
-        roles: true,
-        storyIdList: {
-          include: {
-            story: {
-              include: {
-                author: {
-                  select: {
-                    id: true,
-                    username: true,
-                    profilePic: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    // --------------------------------------------------
-    // 6. Fetch story access relationships
-    // --------------------------------------------------
-
-    const storyIds = [
-      ...new Set(
-        collections.flatMap((collection) =>
-          (collection.storyIdList || [])
-            .map((relationship) => relationship.story?.id)
-            .filter(Boolean)
-        )
-      ),
-    ];
-
-    const storyRoles = storyIds.length
-      ? await prisma.roleToStory.findMany({
-          where: {
-            storyId: {
-              in: storyIds,
-            },
-          },
-          select: {
-            storyId: true,
-            profileId: true,
-            role: true,
-            approved: true,
-          },
-        })
-      : [];
-
-    const storyRolesById = new Map();
-
-    for (const role of storyRoles) {
-      const existing = storyRolesById.get(role.storyId) || [];
-
-      existing.push(role);
-
-      storyRolesById.set(role.storyId, existing);
-    }
-
-    const getStoryRoles = (storyId) =>
-      storyRolesById.get(storyId) || [];
-
-    // --------------------------------------------------
-    // 7. Build preview representations
-    // --------------------------------------------------
-
-    const createStoryPreview = (story, access) => ({
-      id: story.id,
-      title: story.title,
-      authorId: story.authorId,
-      author: story.author,
-      isPrivate: story.isPrivate,
-      created: story.created,
-      updated: story.updated,
-      isPreview: true,
-      access,
-    });
-
-    const createCollectionPreview = (collection, access) => ({
-      id: collection.id,
-      title: collection.title,
-      purpose: collection.purpose,
-      type: collection.type,
-      isPrivate: collection.isPrivate,
-      profileId: collection.profileId,
-      created: collection.created,
-      updated: collection.updated,
-
-      // Preserve the existing relationship shape,
-      // but never expose restricted story content.
-
-      storyIdList: (collection.storyIdList || [])
-        .filter((relationship) => relationship?.story)
-        .map((relationship) => {
-          const story = relationship.story;
-
-          const storyAccess = getAccessInfo(
-            getStoryRoles(story.id),
-            false,
-            story.authorId
-          );
-
-          return {
-            ...relationship,
-            story: createStoryPreview(story, {
-              ...storyAccess,
-              canView: false,
-              canRequest: Boolean(profileId) &&
-                storyAccess.status !== "pending",
-            }),
-          };
-        }),
-
-      roles: [],
-      isPreview: true,
-      access,
-    });
-
-    // --------------------------------------------------
-    // 8. Build feed
-    // --------------------------------------------------
-
-    const feed = [];
-    const seenCollections = new Set();
-    const storyItemsById = new Map();
-
-    for (const collection of collections) {
-      const isRoot = collection.id === id;
-
-      // Root is already authorized.
-      // Nested collections can appear as previews
-      // through an accessible root collection.
-
-      const canViewCollection = getCollectionAccess(collection);
-
-      const collectionAccess = getAccessInfo(
-        collection.roles || [],
-        canViewCollection,
-        collection.profileId
-      );
-
-      // ------------------------------------------------
-      // Add nested collections
-      // ------------------------------------------------
-
-      if (isRoot || seenCollections.has(collection.id)) {
-        // Continue to story processing below.
-      } else {
-        seenCollections.add(collection.id);
-
-        const type = String(collection.type || "").toLowerCase();
-
-        const kind =
-          type === "book"
-            ? "book"
-            : ["library", "archive"].includes(type)
-              ? "collection"
-              : "room";
-
-        const content = canViewCollection
-          ? {
-              ...collection,
-
-              // Only approved relationships are exposed.
-              roles: (collection.roles || []).filter(
-                (role) => role.approved === true
-              ),
-
-              // Sanitize restricted stories even inside
-              // an otherwise accessible collection.
-              storyIdList: (collection.storyIdList || [])
-                .filter((relationship) => relationship?.story)
-                .map((relationship) => {
-                  const story = relationship.story;
-                  const roles = getStoryRoles(story.id);
-
-                  const canViewStory = getStoryAccess(
-                    story,
-                    roles
-                  );
-
-                  const access = getAccessInfo(
-                    roles,
-                    canViewStory,
-                    story.authorId
-                  );
-
-                  return {
-                    ...relationship,
-                    story: canViewStory
-                      ? {
-                          ...story,
-                          isPreview: false,
-                          access,
-                        }
-                      : createStoryPreview(story, access),
-                  };
-                }),
-
-              isPreview: false,
-              access: collectionAccess,
-            }
-          : createCollectionPreview(
-              collection,
-              collectionAccess
-            );
-
-        feed.push({
-          kind,
-          content,
-          updated: collection.updated || collection.created || null,
-        });
-      }
-
-      // ------------------------------------------------
-      // Add stories
-      // ------------------------------------------------
-
-      for (const relationship of collection.storyIdList || []) {
-        const story = relationship?.story;
-
-        if (!story?.id) continue;
-
-        const roles = getStoryRoles(story.id);
-
-        // A story inside a restricted collection is
-        // presented as a preview through that collection,
-        // even if the story has independent public status.
-
-        const canViewStory =
-          canViewCollection &&
-          getStoryAccess(story, roles);
-
-        const access = getAccessInfo(
-          roles,
-          canViewStory,
-          story.authorId
-        );
-
-        const content = canViewStory
-          ? {
-              ...story,
-              isPreview: false,
-              access,
-            }
-          : createStoryPreview(story, {
-              ...access,
-              canView: false,
-              canRequest:
-                Boolean(profileId) &&
-                access.status !== "pending",
-            });
-
-        const existing = storyItemsById.get(story.id);
-
-        const item = {
-          kind: "page",
-          content,
-          updated: story.updated || story.created || null,
-          sourceCollectionId: collection.id,
-        };
-
-        // If the same story appears in multiple collections,
-        // prefer its full representation over a preview.
-
-        if (!existing || (!existing.content.isPreview && content.isPreview)) {
-          if (!existing || existing.content.isPreview) {
-            storyItemsById.set(story.id, item);
-          }
-        } else if (existing.content.isPreview && !content.isPreview) {
-          storyItemsById.set(story.id, item);
-        }
-      }
-    }
-
-    feed.push(...storyItemsById.values());
-
-    // --------------------------------------------------
-    // 9. Chronological sorting
-    // --------------------------------------------------
-
-    feed.sort((a, b) => {
-      const aDate = new Date(a.updated || 0).getTime();
-      const bDate = new Date(b.updated || 0).getTime();
-
-      if (bDate !== aDate) return bDate - aDate;
-
-      return String(a.content?.id || "").localeCompare(
-        String(b.content?.id || "")
-      );
-    });
-
-    // --------------------------------------------------
-    // 10. Pagination
-    // --------------------------------------------------
-
-    const totalCount = feed.length;
-    const items = feed.slice(skip, skip + take);
-
-    return res.status(200).json({
-      items,
-      totalCount,
-      skip,
-      take,
-      hasMore: skip + take < totalCount,
-    });
-
-  } catch (error) {
-    console.error("GET COLLECTION FEED ERROR:", {
-      message: error.message,
-      code: error.code,
-      meta: error.meta,
-      stack: error.stack,
-    });
-
-    return res.status(500).json({
-      error: "Unable to load collection feed.",
-    });
-  }
-});
 
     return router
 

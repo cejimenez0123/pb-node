@@ -23,6 +23,62 @@ try{
             res.json({error})
         }
     })
+    router.get("/collection/:id/access", authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const currentProfile = req.user?.profiles?.[0];
+
+    if (!currentProfile?.id) {
+      return res.status(401).json({
+        error: "Authentication required",
+      });
+    }
+
+    const collection = await prisma.collection.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        profileId: true,
+        isPrivate: true,
+        isOpenCollaboration: true,
+        followersAre: true,
+        type: true,
+        roles: {
+          where: {
+            profileId: currentProfile.id,
+          },
+          select: {
+            id: true,
+            profileId: true,
+            role: true,
+            approved: true,
+          },
+        },
+      },
+    });
+
+    if (!collection) {
+      return res.status(404).json({
+        error: "Collection not found",
+      });
+    }
+
+    const { roles, ...collectionData } = collection;
+
+    return res.json({
+      collection: collectionData,
+      role: roles?.[0] ?? null,
+      isOwner: collection.profileId === currentProfile.id,
+    });
+  } catch (error) {
+    console.error("Collection access lookup failed:", error);
+
+    return res.status(500).json({
+      error: "Unable to retrieve collection access",
+    });
+  }
+});
       router.get("/story/:id",authMiddleware,async(req,res)=>{
 try{
           let roles= await prisma.roleToStory.findMany({where:{
