@@ -412,7 +412,25 @@ router.post("/device-token", async (req, res) => {
 // ASSOCIATE DEVICE WITH AUTHENTICATED USER
 // Called after login or account creation.
 // =====================================================
+router.patch("/notifications/read", authMiddleware, async (req, res) => {
+  try {
+    const profileId = getActiveProfileId(req, res);
+    if (!profileId) return;
 
+    const profile = await markNotificationsRead(profileId);
+
+    return res.json({
+      message: "Notifications marked as read",
+      lastNotified: profile.lastNotified,
+    });
+  } catch (err) {
+    console.error("[PATCH /notifications/read]", err);
+
+    return res.status(500).json({
+      error: err.message || "Unable to mark notifications as read.",
+    });
+  }
+});
 router.post("/device-token/associate", authMiddleware, async (req, res) => {
   try {
     const cleanToken = getCleanDeviceToken(req.body.token);
@@ -467,19 +485,19 @@ router.post("/device-token/associate", authMiddleware, async (req, res) => {
     });
   }
 });
-router.patch("/notifications/read", authMiddleware, async (req, res) => {
-  try {
- const profileId = getActiveProfileId(req, res);
-if (!profileId) return;
+// router.patch("/notifications/read", authMiddleware, async (req, res) => {
+//   try {
+//  const profileId = getActiveProfileId(req, res);
+// if (!profileId) return;
 
-    await markNotificationsRead(profileId);
+//     await markNotificationsRead(profileId);
 
-    return res.json({ message: "Notifications marked as read" });
-  } catch (err) {
-    console.log(err);
-    return res.status(500).json({ error: err });
-  }
-});
+//     return res.json({ message: "Notifications marked as read" });
+//   } catch (err) {
+//     console.log(err);
+//     return res.status(500).json({ error: err });
+//   }
+// });
 // Get Friend's Profile
     router.get("/protected/:id",authMiddleware,async (req,res)=>{
         try{
@@ -1013,182 +1031,6 @@ const recommendations = await getProfileRecommendations(profileId, limitNum);
   }
 });
 
-// router.get("/me/alert", authMiddleware, async (req, res) => {
-//   try {
-//        const profId = req.user?.profiles?.[0]?.id;
-// if (!profId) {
-//   return res.status(403).json({
-//     error: "No active profile",
-//   });
-// }
-
-// const profile = await prisma.profile.findFirst({
-//   where: {
-//     id: profId,
-//   },
-//   select: {
-//     lastNotified: true,
-//     id: true,
-//     lastActive: true,
-//   },
-// });
-
-// if (!profile) {
-//   return res.status(404).json({
-//     error: "Profile not found",
-//   });
-// }
-
-// const lastNotified = profile.lastNotified || new Date(0);
-
-  
-
-//     // --- COLLECTIONS ---
-//     const collections = await prisma.collection.findMany({
-//       where: {
-//         roles: { some: { profileId: { equals: profId } } },
-//         type: { not: "feedback" }
-//       },
-//       include: {
-//         profile: true,
-//         roles: { where: { profileId: { equals: profId } } },
-//         storyIdList: {
-//           where: {
-//             story: { updated: { gte: new Date(lastNotified) } }
-//           },
-//           include: { story: { include: { author: true } } }
-//         }
-//       }
-//     });
-
-//     // --- FOLLOWING ---
-//     const following = await prisma.follow.findMany({
-//       where: { followerId: { equals: profId } },
-//       include: {
-//         following: {
-//           include: {
-//             stories: {
-//               where: {
-//                 AND: [
-//                   {
-//                     OR: [
-//                       { betaReaders: { some: { profileId: { equals: profId } } } },
-//                       { isPrivate: false }
-//                     ]
-//                   },
-//                   { created: { gte: new Date("2025-01-01") } }
-//                 ]
-//               },
-//               include: {
-//                 collections: {
-//                   where: {
-//                     collection: {
-//                       OR: [
-//                         { roles: { some: { profileId: { equals: profId } } } },
-//                         { isPrivate: { equals: false } }
-//                       ]
-//                     }
-//                   }
-//                 }
-//               }
-//             }
-//           }
-//         }
-//       }
-//     });
-
-//     // --- FOLLOWERS ---
-//     const followers = await prisma.follow.findMany({
-//       where: { followingId: { equals: profId } },
-//       include: { follower: true }
-//     });
-
-//     // --- COMMENTS ---
-//     const comments = await prisma.comment.findMany({
-//       where: {
-//         AND: [
-//           { story: { authorId: { equals: profId } } },
-//           { updated: { gte: lastNotified } }
-//         ]
-//       },
-//       include: {
-//         profile: true,
-//         story: { include: { author: true } }
-//       }
-//     });
-
-//     // --- BUILD NOTIFICATIONS ---
-//     const notifications = [];
-//     const seen = new Set();
-
-//     const push = (itemId, obj) => {
-//       if (!seen.has(itemId)) {
-//         seen.add(itemId);
-//         notifications.push({ ...obj, itemId });
-//       }
-//     };
-
-//     // Collection story updates
-//     collections.forEach(col => {
-//       col.storyIdList.forEach(({ story }) => {
-//         if (new Date(story.updated) > new Date(lastNotified)) {
-//           push(story.id, {
-//             profileId: profId,
-//             title: `Collection Updated: ${col.profile.username}`,
-//             body: story.title
-//           });
-//         }
-//       });
-//     });
-
-//     // New comments
-//     comments.forEach(com => {
-//       push(com.id, {
-//         profileId: profId,
-//         title: `New comment from ${com.profile.username}`,
-//         body: com.story.title
-//       });
-//     });
-
-//     // New followers
-//     followers.forEach(fol => {
-//       push(fol.id, {
-//         profileId: profId,
-//         title: `New follower: ${fol.follower.username}`,
-//         body: `You have a new follower!`
-//       });
-//     });
-
-//     // Following users' new stories
-//     following.forEach(fol => {
-//       fol.following.stories.forEach(story => {
-//         if (new Date(story.created) > new Date(lastNotified)) {
-//           push(story.id, {
-//             profileId: profId,
-//             title: `New story from ${fol.following.username}`,
-//             body: story.title
-//           });
-//         }
-//       });
-//     });
-
- 
-//     const { seen: seenParam } = req.query;
-//     if (seenParam === "true") {
-//       await prisma.profile.update({
-//         where: { id: profId },
-//         data: { lastNotified: new Date() }
-//       });
-//     }
-
-//     return res.json({ collections, comments, following, followers, notifications });
-
-//   } catch (err) {
-//     console.log(err);
-//     return res.status(500).json({ error: err.message });
-//   }
-// });
-
 
 router.get("/me/alert", authMiddleware, async (req, res) => {
   try {
@@ -1199,6 +1041,14 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
         error: "No active profile",
       });
     }
+
+    const skip = Math.max(
+      0,
+      Number.parseInt(req.query.skip, 10) || 0
+    );
+
+    const requestedTake = Number.parseInt(req.query.take, 10) || 10;
+    const take = Math.min(50, Math.max(1, requestedTake));
 
     const profile = await prisma.profile.findUnique({
       where: { id: profId },
@@ -1215,7 +1065,9 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
       });
     }
 
-    const lastNotified = profile.lastNotified || new Date(0);
+    const lastNotified = profile.lastNotified
+      ? new Date(profile.lastNotified)
+      : new Date(0);
 
     // --------------------------------------------------
     // ACTIVITY: COLLECTIONS
@@ -1242,13 +1094,6 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
           },
         },
         storyIdList: {
-          where: {
-            story: {
-              updated: {
-                gte: lastNotified,
-              },
-            },
-          },
           include: {
             story: {
               include: {
@@ -1274,28 +1119,22 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
           include: {
             stories: {
               where: {
-                AND: [
+                OR: [
                   {
-                    OR: [
-                      {
-                        betaReaders: {
-                          some: {
-                            profileId: profId,
-                            approved: true,
-                          },
-                        },
+                    betaReaders: {
+                      some: {
+                        profileId: profId,
+                        approved: true,
                       },
-                      {
-                        isPrivate: false,
-                      },
-                    ],
-                  },
-                  {
-                    created: {
-                      gte: lastNotified,
                     },
                   },
+                  {
+                    isPrivate: false,
+                  },
                 ],
+              },
+              orderBy: {
+                created: "desc",
               },
               include: {
                 collections: {
@@ -1344,18 +1183,12 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
 
     const comments = await prisma.comment.findMany({
       where: {
-        AND: [
-          {
-            story: {
-              authorId: profId,
-            },
-          },
-          {
-            updated: {
-              gte: lastNotified,
-            },
-          },
-        ],
+        story: {
+          authorId: profId,
+        },
+      },
+      orderBy: {
+        updated: "desc",
       },
       include: {
         profile: true,
@@ -1382,6 +1215,7 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
             id: true,
             username: true,
             profilePic: true,
+            profilePictureId: true,
           },
         },
       },
@@ -1409,6 +1243,7 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
             id: true,
             username: true,
             profilePic: true,
+            profilePictureId: true,
           },
         },
         story: {
@@ -1443,6 +1278,7 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
               id: true,
               username: true,
               profilePic: true,
+              profilePictureId: true,
             },
           },
           collection: {
@@ -1472,6 +1308,7 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
           type: "profile",
         },
         created: follow.created,
+        approved: false,
       })),
 
       ...pendingStoryRoles.map((role) => ({
@@ -1485,6 +1322,7 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
         },
         requestedRole: role.role,
         created: role.created,
+        approved: false,
       })),
 
       ...pendingCollectionRoles.map((role) => ({
@@ -1498,117 +1336,143 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
         },
         requestedRole: role.role,
         created: role.created,
+        approved: false,
       })),
-    ].sort(
-      (a, b) =>
-        new Date(b.created || 0).getTime() -
-        new Date(a.created || 0).getTime()
-    );
+    ];
 
     // --------------------------------------------------
-    // BUILD ACTIVITY NOTIFICATIONS
+    // BUILD COMBINED NOTIFICATION FEED
     // --------------------------------------------------
 
     const notifications = [];
     const seen = new Set();
 
-    const push = (itemId, obj) => {
-      if (!seen.has(itemId)) {
-        seen.add(itemId);
-        notifications.push({
-          ...obj,
-          itemId,
-        });
-      }
+    const push = (itemId, notification) => {
+      if (!itemId || seen.has(itemId)) return;
+
+      seen.add(itemId);
+
+      const date = notification.date || notification.created || null;
+      const timestamp = date ? new Date(date).getTime() : NaN;
+
+      notifications.push({
+        ...notification,
+        itemId,
+        date,
+       isRead:
+  notification.type === "accessRequest"
+    ? false
+    : Number.isFinite(timestamp) &&
+      timestamp <= lastNotified.getTime(),
+      });
     };
 
-    // Collection story updates
-    collections.forEach((col) => {
-      col.storyIdList.forEach(({ story }) => {
-        if (
-          story.updated &&
-          new Date(story.updated) > new Date(lastNotified)
-        ) {
-          push(story.id, {
-            profileId: profId,
-            title: `Collection Updated: ${col.profile.username}`,
-            body: story.title,
-            created: story.updated,
-          });
-        }
-      });
-    });
+    // Collection updates: retain the most recent story per collection.
+    collections.forEach((collection) => {
+      const storyEntries = [...(collection.storyIdList || [])]
+        .filter((entry) => entry?.story)
+        .sort((a, b) => {
+          const dateA = new Date(
+            a.story.updated ||
+              a.story.created ||
+              a.created ||
+              0
+          ).getTime();
 
-    // New comments
-    comments.forEach((com) => {
-      push(com.id, {
-        profileId: profId,
-        title: `New comment from ${com.profile.username}`,
-        body: com.story.title,
-        created: com.updated,
-      });
-    });
+          const dateB = new Date(
+            b.story.updated ||
+              b.story.created ||
+              b.created ||
+              0
+          ).getTime();
 
-    // New followers
-    followers.forEach((fol) => {
-      if (
-        fol.created &&
-        new Date(fol.created) >= new Date(lastNotified)
-      ) {
-        push(fol.id, {
-          profileId: profId,
-          title: `New follower: ${fol.follower.username}`,
-          body: "You have a new follower!",
-          created: fol.created,
+          return dateB - dateA;
         });
-      }
+
+      const latestStory = storyEntries[0]?.story;
+
+      if (!latestStory) return;
+
+      const date =
+        latestStory.updated ||
+        latestStory.created ||
+        storyEntries[0]?.created;
+
+      push(`collection:${collection.id}:${latestStory.id}`, {
+        type: "collection",
+        item: latestStory,
+        collection,
+        date,
+      });
     });
 
-    // New stories from followed profiles
-    following.forEach((fol) => {
-      fol.following.stories.forEach((story) => {
-        if (
-          story.created &&
-          new Date(story.created) >= new Date(lastNotified)
-        ) {
-          push(story.id, {
-            profileId: profId,
-            title: `New story from ${fol.following.username}`,
-            body: story.title,
-            created: story.created,
-          });
-        }
+    // Comments on the current user's stories.
+    comments.forEach((comment) => {
+      push(`comment:${comment.id}`, {
+        type: "comment",
+        item: comment,
+        date: comment.updated || comment.created,
+      });
+    });
+
+    // Approved new followers.
+    followers.forEach((follow) => {
+      if (!follow.follower) return;
+
+      push(`follower:${follow.id}`, {
+        type: "follower",
+        item: follow,
+        date: follow.created,
+      });
+    });
+
+    // New stories from followed profiles.
+    following.forEach((follow) => {
+      const followedProfile = follow.following;
+
+      (followedProfile?.stories || []).forEach((story) => {
+        push(`story:${story.id}`, {
+          type: "story",
+          item: story,
+          profile: followedProfile,
+          date: story.created || story.updated,
+        });
+      });
+    });
+
+    // Access requests are part of the same chronological feed.
+    accessRequests.forEach((request) => {
+      push(`request:${request.type}:${request.id}`, {
+        type: "accessRequest",
+        request,
+        date: request.created,
+        isRead: false,
       });
     });
 
     // --------------------------------------------------
-    // UPDATE LAST NOTIFIED
+    // SORT AND PAGINATE THE COMBINED FEED
     // --------------------------------------------------
 
-    const { seen: seenParam } = req.query;
+    notifications.sort((a, b) => {
+      const dateA = new Date(a.date || 0).getTime();
+      const dateB = new Date(b.date || 0).getTime();
 
-    if (seenParam === "true") {
-      await prisma.profile.update({
-        where: {
-          id: profId,
-        },
-        data: {
-          lastNotified: new Date(),
-        },
-      });
-    }
+      return (
+        (Number.isFinite(dateB) ? dateB : 0) -
+        (Number.isFinite(dateA) ? dateA : 0)
+      );
+    });
 
-    // --------------------------------------------------
-    // RESPONSE
-    // --------------------------------------------------
+    const totalCount = notifications.length;
+    const items = notifications.slice(skip, skip + take);
 
     return res.json({
-      collections,
-      comments,
-      following,
-      followers,
-      notifications,
-      accessRequests,
+      items,
+      totalCount,
+      skip,
+      take,
+      lastNotified: profile.lastNotified,
     });
   } catch (err) {
     console.error("[GET /me/alert]", err);
@@ -1618,6 +1482,436 @@ router.get("/me/alert", authMiddleware, async (req, res) => {
     });
   }
 });
+
+// router.get("/me/alert", authMiddleware, async (req, res) => {
+//   try {
+//     const profId = req.user?.profiles?.[0]?.id;
+
+//     if (!profId) {
+//       return res.status(403).json({
+//         error: "No active profile",
+//       });
+//     }
+
+//     const profile = await prisma.profile.findUnique({
+//       where: { id: profId },
+//       select: {
+//         id: true,
+//         lastNotified: true,
+//         lastActive: true,
+//       },
+//     });
+
+//     if (!profile) {
+//       return res.status(404).json({
+//         error: "Profile not found",
+//       });
+//     }
+
+//     const lastNotified = profile.lastNotified || new Date(0);
+
+//     // --------------------------------------------------
+//     // ACTIVITY: COLLECTIONS
+//     // --------------------------------------------------
+
+//     const collections = await prisma.collection.findMany({
+//       where: {
+//         roles: {
+//           some: {
+//             profileId: profId,
+//             approved: true,
+//           },
+//         },
+//         type: {
+//           not: "feedback",
+//         },
+//       },
+//       include: {
+//         profile: true,
+//         roles: {
+//           where: {
+//             profileId: profId,
+//             approved: true,
+//           },
+//         },
+//         storyIdList: {
+//           where: {
+//             story: {
+//               updated: {
+//                 gte: lastNotified,
+//               },
+//             },
+//           },
+//           include: {
+//             story: {
+//               include: {
+//                 author: true,
+//               },
+//             },
+//           },
+//         },
+//       },
+//     });
+
+//     // --------------------------------------------------
+//     // ACTIVITY: FOLLOWING
+//     // --------------------------------------------------
+
+//     const following = await prisma.follow.findMany({
+//       where: {
+//         followerId: profId,
+//         approved: true,
+//       },
+//       include: {
+//         following: {
+//           include: {
+//             stories: {
+//               where: {
+//                 AND: [
+//                   {
+//                     OR: [
+//                       {
+//                         betaReaders: {
+//                           some: {
+//                             profileId: profId,
+//                             approved: true,
+//                           },
+//                         },
+//                       },
+//                       {
+//                         isPrivate: false,
+//                       },
+//                     ],
+//                   },
+//                   {
+//                     created: {
+//                       gte: lastNotified,
+//                     },
+//                   },
+//                 ],
+//               },
+//               include: {
+//                 collections: {
+//                   where: {
+//                     collection: {
+//                       OR: [
+//                         {
+//                           roles: {
+//                             some: {
+//                               profileId: profId,
+//                               approved: true,
+//                             },
+//                           },
+//                         },
+//                         {
+//                           isPrivate: false,
+//                         },
+//                       ],
+//                     },
+//                   },
+//                 },
+//               },
+//             },
+//           },
+//         },
+//       },
+//     });
+
+//     // --------------------------------------------------
+//     // ACTIVITY: FOLLOWERS
+//     // --------------------------------------------------
+
+//     const followers = await prisma.follow.findMany({
+//       where: {
+//         followingId: profId,
+//         approved: true,
+//       },
+//       include: {
+//         follower: true,
+//       },
+//     });
+
+//     // --------------------------------------------------
+//     // ACTIVITY: COMMENTS
+//     // --------------------------------------------------
+
+//     const comments = await prisma.comment.findMany({
+//       where: {
+//         AND: [
+//           {
+//             story: {
+//               authorId: profId,
+//             },
+//           },
+//           {
+//             updated: {
+//               gte: lastNotified,
+//             },
+//           },
+//         ],
+//       },
+//       include: {
+//         profile: true,
+//         story: {
+//           include: {
+//             author: true,
+//           },
+//         },
+//       },
+//     });
+
+//     // --------------------------------------------------
+//     // REQUESTS: FOLLOW / PROFILE ACCESS
+//     // --------------------------------------------------
+
+//     const pendingFollows = await prisma.follow.findMany({
+//       where: {
+//         followingId: profId,
+//         approved: false,
+//       },
+//       include: {
+//         follower: {
+//           select: {
+//             id: true,
+//             username: true,
+//             profilePic: true,
+//           },
+//         },
+//       },
+//       orderBy: {
+//         created: "desc",
+//       },
+//     });
+
+//     // --------------------------------------------------
+//     // REQUESTS: STORY ACCESS
+//     // --------------------------------------------------
+
+//     const pendingStoryRoles = await prisma.roleToStory.findMany({
+//       where: {
+//         approved: false,
+//         story: {
+//           is: {
+//             authorId: profId,
+//           },
+//         },
+//       },
+//       include: {
+//         profile: {
+//           select: {
+//             id: true,
+//             username: true,
+//             profilePic: true,
+//           },
+//         },
+//         story: {
+//           select: {
+//             id: true,
+//             title: true,
+//           },
+//         },
+//       },
+//       orderBy: {
+//         created: "desc",
+//       },
+//     });
+
+//     // --------------------------------------------------
+//     // REQUESTS: COLLECTION ACCESS
+//     // --------------------------------------------------
+
+//     const pendingCollectionRoles =
+//       await prisma.roleToCollection.findMany({
+//         where: {
+//           approved: false,
+//           collection: {
+//             is: {
+//               profileId: profId,
+//             },
+//           },
+//         },
+//         include: {
+//           profile: {
+//             select: {
+//               id: true,
+//               username: true,
+//               profilePic: true,
+//             },
+//           },
+//           collection: {
+//             select: {
+//               id: true,
+//               title: true,
+//             },
+//           },
+//         },
+//         orderBy: {
+//           created: "desc",
+//         },
+//       });
+
+//     // --------------------------------------------------
+//     // NORMALIZE ACCESS REQUESTS
+//     // --------------------------------------------------
+
+//     const accessRequests = [
+//       ...pendingFollows.map((follow) => ({
+//         id: follow.id,
+//         type: "follow",
+//         requester: follow.follower,
+//         resource: {
+//           id: follow.followingId,
+//           title: "Your profile",
+//           type: "profile",
+//         },
+//         created: follow.created,
+//       })),
+
+//       ...pendingStoryRoles.map((role) => ({
+//         id: role.id,
+//         type: "story",
+//         requester: role.profile,
+//         resource: {
+//           id: role.story.id,
+//           title: role.story.title,
+//           type: "story",
+//         },
+//         requestedRole: role.role,
+//         created: role.created,
+//       })),
+
+//       ...pendingCollectionRoles.map((role) => ({
+//         id: role.id,
+//         type: "collection",
+//         requester: role.profile,
+//         resource: {
+//           id: role.collection.id,
+//           title: role.collection.title,
+//           type: "collection",
+//         },
+//         requestedRole: role.role,
+//         created: role.created,
+//       })),
+//     ].sort(
+//       (a, b) =>
+//         new Date(b.created || 0).getTime() -
+//         new Date(a.created || 0).getTime()
+//     );
+
+//     // --------------------------------------------------
+//     // BUILD ACTIVITY NOTIFICATIONS
+//     // --------------------------------------------------
+
+//     const notifications = [];
+//     const seen = new Set();
+
+//     const push = (itemId, obj) => {
+//       if (!seen.has(itemId)) {
+//         seen.add(itemId);
+//         notifications.push({
+//           ...obj,
+//           itemId,
+//         });
+//       }
+//     };
+
+//     // Collection story updates
+//     collections.forEach((col) => {
+//       col.storyIdList.forEach(({ story }) => {
+//         if (
+//           story.updated &&
+//           new Date(story.updated) > new Date(lastNotified)
+//         ) {
+//           push(story.id, {
+//             profileId: profId,
+//             title: `Collection Updated: ${col.profile.username}`,
+//             body: story.title,
+//             created: story.updated,
+//           });
+//         }
+//       });
+//     });
+
+//     // New comments
+//     comments.forEach((com) => {
+//       push(com.id, {
+//         profileId: profId,
+//         title: `New comment from ${com.profile.username}`,
+//         body: com.story.title,
+//         created: com.updated,
+//       });
+//     });
+
+//     // New followers
+//     followers.forEach((fol) => {
+//       if (
+//         fol.created &&
+//         new Date(fol.created) >= new Date(lastNotified)
+//       ) {
+//         push(fol.id, {
+//           profileId: profId,
+//           title: `New follower: ${fol.follower.username}`,
+//           body: "You have a new follower!",
+//           created: fol.created,
+//         });
+//       }
+//     });
+
+//     // New stories from followed profiles
+//     following.forEach((fol) => {
+//       fol.following.stories.forEach((story) => {
+//         if (
+//           story.created &&
+//           new Date(story.created) >= new Date(lastNotified)
+//         ) {
+//           push(story.id, {
+//             profileId: profId,
+//             title: `New story from ${fol.following.username}`,
+//             body: story.title,
+//             created: story.created,
+//           });
+//         }
+//       });
+//     });
+
+//     // --------------------------------------------------
+//     // UPDATE LAST NOTIFIED
+//     // --------------------------------------------------
+
+//     const { seen: seenParam } = req.query;
+
+//     if (seenParam === "true") {
+//       await prisma.profile.update({
+//         where: {
+//           id: profId,
+//         },
+//         data: {
+//           lastNotified: new Date(),
+//         },
+//       });
+//     }
+
+//     // --------------------------------------------------
+//     // RESPONSE
+//     // --------------------------------------------------
+// return res.json({
+//   collections,
+//   comments,
+//   following,
+//   followers,
+//   accessRequests,
+//   lastNotified: profile.lastNotified,
+// });
+
+//     // });
+//   } catch (err) {
+//     console.error("[GET /me/alert]", err);
+
+//     return res.status(500).json({
+//       error: err.message || "Unable to fetch notifications.",
+//     });
+//   }
+// });
 
 
 

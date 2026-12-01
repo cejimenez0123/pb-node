@@ -100,14 +100,22 @@ async function clearBadge(profileId) {
   });
 }
 
-async function markNotificationsRead(profileId) {
-  await prisma.profile.update({
-    where: { id: profileId },
-    data: { lastNotified: new Date() },
-  });
+const markNotificationsRead = async (profileId) => {
+  const lastNotified = new Date();
 
-  await clearBadge(profileId);
-}
+  return prisma.profile.update({
+    where: {
+      id: profileId,
+    },
+    data: {
+      lastNotified,
+    },
+    select: {
+      id: true,
+      lastNotified: true,
+    },
+  });
+};
 
 async function sendPush({ tokens, title, body, data = {}, badge }) {
   for (const token of tokens) {
