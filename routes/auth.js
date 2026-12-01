@@ -25,6 +25,8 @@ const requireModerator = require('../middleware/requireModeration');
 const profileSetUpTemplate = require('../html/profileSetUpTemplate');
 const deleteProfile = require('../utils/deleteProfile');
 const { requestAccountDeletion, cancelAccountDeletion } = require('./requestAccountDeletion');
+const { isReservedUsername, normalizeUsername } = require('../utils/normalizeUsername');
+// const isReservedUsername = require('../utils/normalizeUsername');
 // const deleteProfile = require('../utils/deleteProfile');
 
  const CURRENT_TERMS_VERSION = "2026-07-01";
@@ -2037,29 +2039,87 @@ return res.json({
 
 
     })
-    router.get("/check-username", async (req, res) => {
-      const { username } = req.query;
+  //   router.get("/check-username", async (req, res) => {
+  //     const { username } = req.query;
   
-      if (!username) {
-          return res.status(400).json({ message: "Username is required" });
-      }
+  //     if (!username) {
+  //         return res.status(400).json({ message: "Username is required" });
+  //     }
   
-      try {
-          const existingUser = await prisma.profile.findUnique({
-              where: { username },
-          });
+  //     try {
+  //         const existingUser = await prisma.profile.findUnique({
+  //             where: { username },
+  //         });
   
-          if (existingUser) {
-              return res.json({ available: false, message: "Username is already taken" });
-          }
+  //         if (existingUser) {
+  //             return res.json({ available: false, message: "Username is already taken" });
+  //         }
   
-          return res.json({ available: true, message: "Username is available" });
+  //         return res.json({ available: true, message: "Username is available" });
   
-      } catch (error) {
-          console.error("Error checking username:", error);
-          return res.status(500).json({ message: "Internal server error" });
-      }
-  });   
+  //     } catch (error) {
+  //         console.error("Error checking username:", error);
+  //         return res.status(500).json({ message: "Internal server error" });
+  //     }
+  // });   
+
+router.get("/check-username", async (req, res) => {
+  const username = String(req.query.username || "").trim();
+
+  if (!username) {
+    return res.status(400).json({
+      message: "Username is required",
+    });
+  }
+
+  try {
+    // Normalize before checking.
+    const normalized = normalizeUsername(username);
+
+    if (!normalized) {
+      return res.json({
+        available: false,
+        message: "Please choose a valid username",
+      });
+    }
+
+    // Prevent impersonation or confusing brand variations.
+    if (isReservedUsername(username)) {
+      return res.json({
+        available: false,
+        message: "This username is reserved",
+      });
+    }
+
+    const existingUser = await prisma.profile.findFirst({
+      where: {
+        username: {
+          equals: username,
+          mode: "insensitive",
+        },
+      },
+    });
+
+    if (existingUser) {
+      return res.json({
+        available: false,
+        message: "Username is already taken",
+      });
+    }
+
+    return res.json({
+      available: true,
+      message: "Username is available",
+    });
+
+  } catch (error) {
+    console.error("Error checking username:", error);
+
+    return res.status(500).json({
+      message: "Internal server error",
+    });
+  }
+});
 
     return router
 }
