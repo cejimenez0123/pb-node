@@ -11,7 +11,10 @@ module.exports = async function createNewProfileForUser({
 }) {
   let profile;
   const createdCollectionIds = [];
-
+if (isReservedUsername(username)) {
+  return new Error("This username is reserved");
+  
+}
   try {
     profile = await prisma.profile.create({
       data: {
