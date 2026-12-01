@@ -772,30 +772,132 @@ router.post("/collection", authMiddleware, async (req, res) => {
 });
 
 
-    router.delete("/collection/:id",authMiddleware,async(req,res)=>{
+router.delete("/collection/:id", authMiddleware, async (req, res) => {
+  try {
+    const actorProfileId = req.user?.profiles?.[0]?.id;
+    const { id } = req.params;
+
+    if (!actorProfileId) {
+      return res.status(401).json({
+        error: "Authentication required.",
+      });
+    }
+
+    const role = await prisma.roleToCollection.findUnique({
+      where: { id },
+      include: {
+        collection: {
+          select: {
+            id: true,
+            profileId: true,
+          },
+        },
+      },
+    });
+
+    if (!role) {
+      return res.status(404).json({
+        error: "Collection access request not found.",
+      });
+    }
+
+    if (role.collection?.profileId !== actorProfileId) {
+      return res.status(403).json({
+        error: "You cannot manage access to this collection.",
+      });
+    }
+
+    await prisma.roleToCollection.delete({
+      where: { id },
+    });
+
+    return res.json({
+      message: "Collection access removed.",
+    });
+  } catch (error) {
+    console.error("[DELETE /role/collection/:id]", error);
+
+    return res.status(500).json({
+      error: error.message || "Unable to remove collection access.",
+    });
+  }
+});
+
+router.delete("/story/:id", authMiddleware, async (req, res) => {
+  try {
+    const actorProfileId = req.user?.profiles?.[0]?.id;
+    const { id } = req.params;
+
+    if (!actorProfileId) {
+      return res.status(401).json({
+        error: "Authentication required.",
+      });
+    }
+
+    const role = await prisma.roleToStory.findUnique({
+      where: { id },
+      include: {
+        story: {
+          select: {
+            id: true,
+            authorId: true,
+          },
+        },
+      },
+    });
+
+    if (!role) {
+      return res.status(404).json({
+        error: "Story access request not found.",
+      });
+    }
+
+    if (role.story?.authorId !== actorProfileId) {
+      return res.status(403).json({
+        error: "You cannot manage access to this story.",
+      });
+    }
+
+    await prisma.roleToStory.delete({
+      where: { id },
+    });
+
+    return res.json({
+      message: "Story access removed.",
+    });
+  } catch (error) {
+    console.error("[DELETE /role/story/:id]", error);
+
+    return res.status(500).json({
+      error: error.message || "Unable to remove story access.",
+    });
+  }
+});
+
+//     router.delete("/collection/:id",authMiddleware,async(req,res)=>{
      
-try{
-       let data = await prisma.roleToCollection.delete({where:{id:req.params.id},include:{
-    profile:true,
-    collection:true}
-       })
-        res.json({message:"Deleted Successfully"})
+// try{
+//        let data = await prisma.roleToCollection.delete({where:{id:req.params.id},include:{
+//     profile:true,
+//     collection:true}
+//        })
+//         res.json({message:"Deleted Successfully"})
 
-}catch(err){
+// }catch(err){
     
-    res.status(409).json({error:err})
-}
-    })
-    router.delete("/story/:id",authMiddleware,async(req,res)=>{
-        try{
+//     res.status(409).json({error:err})
+// }
+//     })
+    // router.delete("/story/:id",authMiddleware,async(req,res)=>{
+    //     try{
 
-         await prisma.roleToStory.delete({where:{id:req.params.id}})
+    //      await prisma.roleToStory.delete({where:{id:req.params.id}})
   
-          res.json({message:"Deleted Succesfully"})
-        }catch(err){
-            res.status(409).json({error:err})
-        }
-      })
+    //       res.json({message:"Deleted Succesfully"})
+    //     }catch(err){
+    //         res.status(409).json({error:err})
+    //     }
+    //   })
       router.patch("/collection/:id",authMiddleware,async(req,res)=>{
      
         try{
