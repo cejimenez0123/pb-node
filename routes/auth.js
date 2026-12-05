@@ -33,6 +33,49 @@ const { isReservedUsername, normalizeUsername } = require('../utils/normalizeUse
 module.exports = function (authMiddleware){
      const authMod = [authMiddleware, requireModerator];
   const resend = new Resend(process.env.RESEND_API_KEY);
+  async function notifyExistingProfilesOfNewMember(newProfile, newUserId) {
+  try {
+    if (!newProfile?.id || !newUserId) return;
+
+    // Notify every existing profile, but never notify the new member
+    // or another profile belonging to the same user.
+    const existingProfiles = await prisma.profile.findMany({
+      where: {
+        userId: { not: newUserId },
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (!existingProfiles.length) return;
+
+    const title = "A new member joined Plumbum";
+    const body = `Welcome @${newProfile.username || "our new member"} to the community.`;
+
+    const results = await Promise.allSettled(
+      existingProfiles.map((profile) =>
+        sendNotification(profile.id, title, body, {
+          type: "new_member",
+          actorId: newProfile.id,
+          entityId: newProfile.id,
+          route: "/notifications",
+        })
+      )
+    );
+
+    const failed = results.filter(
+      (result) => result.status === "rejected"
+    ).length;
+
+    console.log(
+      `[new-member] ${existingProfiles.length - failed} profile notifications completed; ${failed} failed.`
+    );
+  } catch (error) {
+    // A notification failure must never undo profile creation.
+    console.error("[new-member] Notification error:", error);
+  }
+}
     router.get("/user",authMiddleware,async(req,res)=>{
       
       res.json({user:req.user})
@@ -966,7 +1009,10 @@ if (newUser.profiles.length === 0) {
   if (!profile?.id) {
     throw new Error("Profile creation did not return a valid profile.");
   }
-
+// Notify existing members. Do not make registration wait for push delivery.
+if (process.env.NODE_ENV === "production") {
+  void notifyExistingProfilesOfNewMember(profile, newUser.id);
+}
   const authToken = jwt.sign(
     {
       userId: newUser.id,
@@ -1828,7 +1874,6 @@ router.post("/email-webhook", express.json(), (req, res) => {
         res.json({message:"No user found"})
       }
     })
-
 router.post("/register", async (req, res) => {
   try {
     const {
@@ -1841,9 +1886,8 @@ router.post("/register", async (req, res) => {
       privacy,
       frequency,
       writingSprintSlots,
-    } = req.body;
+    } = req.body || {};
 
-    // Keep compatibility with the existing frontend field.
     // This is an approval token, not a referral token.
     const approvalToken = token || referralToken;
 
@@ -1853,7 +1897,7 @@ router.post("/register", async (req, res) => {
       });
     }
 
-    // Validate approval token.
+    // Verify approval token.
     let decoded;
 
     try {
@@ -1872,13 +1916,16 @@ router.post("/register", async (req, res) => {
 
     const { applicantId, email } = decoded;
 
-    if (!applicantId) {
+    if (
+      !applicantId ||
+      typeof email !== "string" ||
+      !email.trim()
+    ) {
       return res.status(401).json({
         message: "Invalid approval token.",
       });
     }
 
-    // Find the applicant identified by the approval token.
     const existingUser = await prisma.user.findUnique({
       where: {
         id: applicantId,
@@ -1894,25 +1941,24 @@ router.post("/register", async (req, res) => {
       });
     }
 
-    // // Make sure the token belongs to this applicant.
     if (
-      existingUser.email.toLowerCase() !==
-      email.toLowerCase()
+      !existingUser.email ||
+      existingUser.email.trim().toLowerCase() !==
+        email.trim().toLowerCase()
     ) {
       return res.status(401).json({
         message: "This signup link does not match the applicant.",
       });
     }
 
-    // Only approved applicants can complete this registration.
     if (existingUser.applicationStatus !== "APPROVED") {
       return res.status(403).json({
         message: "Your application has not been approved.",
       });
     }
 
-    // If registration has already been completed, return
-    // a valid session instead of trying to create another profile.
+    // Registration was already completed.
+    // Do not send another new-member notification.
     if (existingUser.profiles?.length > 0) {
       const existingProfile = existingUser.profiles[0];
 
@@ -1936,17 +1982,20 @@ router.post("/register", async (req, res) => {
     const validSprintSlots = Object.keys(SPRINT_SLOTS);
 
     const sanitizedSlots = Array.isArray(writingSprintSlots)
-      ? writingSprintSlots.filter((slot) =>
-          validSprintSlots.includes(slot)
-        )
+      ? [...new Set(
+          writingSprintSlots.filter((slot) =>
+            validSprintSlots.includes(slot)
+          )
+        )]
       : [];
 
-    // Preserve the existing email frequency unless a valid
-    // frequency was submitted.
+    // Preserve the existing frequency unless a valid value is provided.
     const parsedFrequency =
-      frequency === undefined || frequency === null || frequency === ""
+      frequency === undefined ||
+      frequency === null ||
+      frequency === ""
         ? existingUser.emailFrequency ?? 1
-        : Number.parseInt(frequency, 10);
+        : Number(frequency);
 
     if (!Number.isInteger(parsedFrequency)) {
       return res.status(400).json({
@@ -1954,10 +2003,10 @@ router.post("/register", async (req, res) => {
       });
     }
 
-    // Set the applicant's password.
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    const updatedUser = await prisma.user.update({
+    // Save the password before profile creation.
+    await prisma.user.update({
       where: {
         id: existingUser.id,
       },
@@ -1968,32 +2017,43 @@ router.post("/register", async (req, res) => {
       },
     });
 
-const profile = await createNewProfileUser({
-  username,
-  profilePicture,
-  selfStatement,
-  isPrivate,
-  userId: newUser.id,
-  writingSprintSlots: sanitizedSlots,
-});
+    // Create the profile using the existing helper.
+    const profile = await createNewProfileForUser({
+      username,
+      profilePicture,
+      selfStatement,
+      isPrivate:
+        typeof privacy === "boolean" ? privacy : true,
+      userId: existingUser.id,
+      writingSprintSlots: sanitizedSlots,
+    });
 
-if (!profile?.id) {
-  throw new Error("Profile creation did not return a valid profile.");
-}
+    if (!profile?.id) {
+      throw new Error(
+        "Profile creation did not return a valid profile."
+      );
+    }
 
-const authToken = jwt.sign(
-  {
-    userId: newUser.id,
-    profileId: profile.id,
-  },
-  process.env.JWT_SECRET
-);
+    // Notify existing members only after successful profile creation.
+    // Push delivery happens independently of the registration response.
+    void notifyExistingProfilesOfNewMember(
+      profile,
+      existingUser.id
+    );
 
-return res.json({
-  firstTime: true,
-  token: authToken,
-  profile,
-});
+    const authToken = jwt.sign(
+      {
+        userId: existingUser.id,
+        profileId: profile.id,
+      },
+      process.env.JWT_SECRET
+    );
+
+    return res.status(201).json({
+      firstTime: true,
+      token: authToken,
+      profile,
+    });
   } catch (error) {
     console.error("Registration error:", error);
 
@@ -2008,6 +2068,185 @@ return res.json({
     });
   }
 });
+// router.post("/register", async (req, res) => {
+//   try {
+//     const {
+//       token,
+//       referralToken,
+//       password,
+//       username,
+//       profilePicture,
+//       selfStatement,
+//       privacy,
+//       frequency,
+//       writingSprintSlots,
+//     } = req.body;
+
+//     // Keep compatibility with the existing frontend field.
+//     // This is an approval token, not a referral token.
+//     const approvalToken = token || referralToken;
+
+//     if (!approvalToken || !password || !username) {
+//       return res.status(400).json({
+//         message: "Token, username, and password are required.",
+//       });
+//     }
+
+//     // Validate approval token.
+//     let decoded;
+
+//     try {
+//       decoded = jwt.verify(
+//         approvalToken,
+//         process.env.JWT_SECRET
+//       );
+//     } catch (error) {
+//       return res.status(401).json({
+//         message:
+//           error.name === "TokenExpiredError"
+//             ? "Your signup link has expired."
+//             : "Invalid signup link.",
+//       });
+//     }
+
+//     const { applicantId, email } = decoded;
+
+//     if (!applicantId) {
+//       return res.status(401).json({
+//         message: "Invalid approval token.",
+//       });
+//     }
+
+//     // Find the applicant identified by the approval token.
+//     const existingUser = await prisma.user.findUnique({
+//       where: {
+//         id: applicantId,
+//       },
+//       include: {
+//         profiles: true,
+//       },
+//     });
+
+//     if (!existingUser) {
+//       return res.status(404).json({
+//         message: "Applicant not found.",
+//       });
+//     }
+
+//     // // Make sure the token belongs to this applicant.
+//     if (
+//       existingUser.email.toLowerCase() !==
+//       email.toLowerCase()
+//     ) {
+//       return res.status(401).json({
+//         message: "This signup link does not match the applicant.",
+//       });
+//     }
+
+//     // Only approved applicants can complete this registration.
+//     if (existingUser.applicationStatus !== "APPROVED") {
+//       return res.status(403).json({
+//         message: "Your application has not been approved.",
+//       });
+//     }
+
+//     // If registration has already been completed, return
+//     // a valid session instead of trying to create another profile.
+//     if (existingUser.profiles?.length > 0) {
+//       const existingProfile = existingUser.profiles[0];
+
+//       const authToken = jwt.sign(
+//         {
+//           userId: existingUser.id,
+//           profileId: existingProfile.id,
+//         },
+//         process.env.JWT_SECRET
+//       );
+
+//       return res.status(200).json({
+//         message: "Your account is already registered.",
+//         firstTime: false,
+//         profile: existingProfile,
+//         token: authToken,
+//       });
+//     }
+
+//     // Sanitize writing sprint slots.
+//     const validSprintSlots = Object.keys(SPRINT_SLOTS);
+
+//     const sanitizedSlots = Array.isArray(writingSprintSlots)
+//       ? writingSprintSlots.filter((slot) =>
+//           validSprintSlots.includes(slot)
+//         )
+//       : [];
+
+//     // Preserve the existing email frequency unless a valid
+//     // frequency was submitted.
+//     const parsedFrequency =
+//       frequency === undefined || frequency === null || frequency === ""
+//         ? existingUser.emailFrequency ?? 1
+//         : Number.parseInt(frequency, 10);
+
+//     if (!Number.isInteger(parsedFrequency)) {
+//       return res.status(400).json({
+//         message: "Invalid email frequency.",
+//       });
+//     }
+
+//     // Set the applicant's password.
+//     const hashedPassword = await bcrypt.hash(password, 10);
+
+//     const updatedUser = await prisma.user.update({
+//       where: {
+//         id: existingUser.id,
+//       },
+//       data: {
+//         password: hashedPassword,
+//         verified: true,
+//         emailFrequency: parsedFrequency,
+//       },
+//     });
+
+// const profile = await createNewProfileForUser({
+//   username,
+//   profilePicture,
+//   selfStatement,
+//   isPrivate,
+//   userId: newUser.id,
+//   writingSprintSlots: sanitizedSlots,
+// });
+
+// if (!profile?.id) {
+//   throw new Error("Profile creation did not return a valid profile.");
+// }
+
+// const authToken = jwt.sign(
+//   {
+//     userId: newUser.id,
+//     profileId: profile.id,
+//   },
+//   process.env.JWT_SECRET
+// );
+
+// return res.json({
+//   firstTime: true,
+//   token: authToken,
+//   profile,
+// });
+//   } catch (error) {
+//     console.error("Registration error:", error);
+
+//     if (error.code === "P2002") {
+//       return res.status(409).json({
+//         message: "That username is already taken.",
+//       });
+//     }
+
+//     return res.status(500).json({
+//       message: "Unable to complete registration.",
+//     });
+//   }
+// });
 
 
 ;

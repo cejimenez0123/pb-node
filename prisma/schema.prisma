@@ -70,19 +70,34 @@ model Block {
   @@unique([blockerProfileId, blockedProfileId])
 }
 
+
 model Story {
-  id               String      @id @default(auto()) @map("_id") @db.ObjectId
-  title            String
-  data             String      @default("")
-  description      String      @default("")
-  isPrivate        Boolean     @default(true)
-  authorId         String?     @db.ObjectId
-  author           Profile?    @relation(fields: [authorId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  commentable      Boolean?    @default(true)
-  status           StoryStatus @default(draft)
-  priority         Int?        @default(0)
+  id          String      @id @default(auto()) @map("_id") @db.ObjectId
+  title       String
+  data        String      @default("")
+  description String      @default("")
+
+  isPrivate       Boolean @default(true)
+  version         Int     @default(0)
+  visibilityVersion Int   @default(0)
+
+  authorId String?  @db.ObjectId
+  author   Profile? @relation(fields: [authorId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  commentable Boolean?    @default(true)
+  status      StoryStatus @default(draft)
+
+  // Public work notification lifecycle
+  lastPublicUpdatedAt       DateTime?
+  publicNotificationSentAt DateTime?
+  publicNotificationClaimedAt DateTime?
+
+  // Finished / published lifecycle
+  finishedAt DateTime?
+
+  priority         Int?    @default(0)
   googleCalendarId String?
-  approvalScore    Int         @default(0)
+  approvalScore    Int     @default(0)
 
   feedbackRequestedAt DateTime?
 
@@ -90,20 +105,22 @@ model Story {
   storyHistory UserStoryHistory[]
   betaReaders  RoleToStory[]
   comments     Comment[]
-  hashtags     HashtagStory[]
-  type         StoryType           @default(html)
+  hashtags    HashtagStory[]
+  type         StoryType @default(html)
   collections  StoryToCollection[]
-
-  photos Photo[]
+  photos       Photo[]
 
   updated DateTime @default(now())
   created DateTime @default(now())
 
+  @@index([feedbackRequestedAt])
   @@index([updated])
   @@index([created])
-  @@index([feedbackRequestedAt])
   @@index([authorId, updated(sort: Desc)])
+  @@index([isPrivate, lastPublicUpdatedAt])
+  @@index([status, finishedAt])
 }
+
 
 model DailyPrompt {
   id           String   @id @default(auto()) @map("_id") @db.ObjectId
@@ -431,6 +448,7 @@ enum StoryStatus {
   fragment
   finished
   workshop
+  published
 }
 
 model Comment {

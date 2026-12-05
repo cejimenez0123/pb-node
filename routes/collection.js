@@ -3897,7 +3897,7 @@ const allRelevantCollections = await prisma.collection.findMany({
 );
 
 
-    router.put("/:id",async (req,res)=>{
+    router.put("/:id",authMiddleware,async (req,res)=>{
         try{
      const {title,purpose,isPrivate,isOpenCollaboration}=req.body
         let data = await prisma.collection.update({

@@ -6,7 +6,6 @@ const bcrypt = require("bcryptjs")
 const { SPRINT_SLOTS } = require('../cron/sprint.js');
 const { markNotificationsRead } = require('../utils/notifyUser.js');
 const getProfileRecommendations = require("../utils/recommenders/getProfileRecommendations.js");
-const createNewProfileUser = require('../utils/createNewProfileUser.js');
 const optionalAuth = require('../middleware/optionalAuth.js');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles.js');
 const client = require('../utils/algoliaClient.js');
@@ -240,7 +239,7 @@ router.post("/", async (req, res) => {
 
     // Create profile and default collections.
     // The helper also associates existing device tokens.
-    const profile = await createNewProfileUser({
+    const profile = await createNewProfileForUser({
       username,
       selfStatement,
       isPrivate: privacy ?? false,

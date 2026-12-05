@@ -1,12 +1,8 @@
-// scripts/createTestUser.js
-// Usage: node scripts/createTestUser.js [suffix]
-// e.g. node scripts/createTestUser.js 42
-//      → creates testuser_42@example.com with password "test"
 
 
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const createNewProfileUser = require("../utils/createNewProfileUser");
+const createNewProfileUser = require("../utils/createNewProfileForUser")
 const prisma = require("../db");
 
 
