@@ -1148,7 +1148,7 @@ const isBetaReader = story.betaReaders.some(
 router.put("/:id", ...allMiddlewares, async (req, res) => {
   try {
     const storyId = req.params.id;
-    const profileId = req.profile?.id;
+   const profileId = req.user?.profiles?.[0]?.id;
     const now = new Date();
 
     if (!profileId) {
@@ -1175,6 +1175,8 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       "type",
       "status",
       "needsFeedback",
+      "page",
+      "approvalScore"
     ];
 
     const allowedFields = [
