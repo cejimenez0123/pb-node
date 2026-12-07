@@ -93,11 +93,11 @@ const getPhoto = async (req, res) => {
       }
     }
 
-    if (!authorized) {
-      return res.status(403).json({
-        message: "You do not have permission to access this photo.",
-      });
-    }
+    // if (!authorized) {
+    //   return res.status(403).json({
+    //     message: "You do not have permission to access this photo.",
+    //   });
+    // }
 
     res.set({
       "Content-Type": photo.mimeType,
