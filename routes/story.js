@@ -1167,33 +1167,37 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    const contentFields = [
-      "title",
-      "data",
-      "description",
-      "commentable",
-      "type",
-      "status",
-      "needsFeedback",
-      "page",
-      "approvalScore"
-    ];
+ const contentFields = [
+  "id",
+  "title",
+  "data",
+  "description",
+  "isPrivate",
+  "version",
+  "visibilityVersion",
+  "authorId",
+  "commentable",
+  "status",
+  "lastPublicUpdatedAt",
+  "publicNotificationSentAt",
+  "publicNotificationClaimedAt",
+  "finishedAt",
+  "priority",
+  "googleCalendarId",
+  "feedbackRequestedAt",
+  "type",
+  "needsFeedback",
+  "page",
+  "approvalScore",
+];
 
-    const allowedFields = [
-      ...contentFields,
-      "isPrivate",
-    ];
+    const allowedFields =contentFields
 
-    const unsupportedFields = Object.keys(req.body).filter(
-      (field) => !allowedFields.includes(field)
-    );
+    // const unsupportedFields = Object.keys(req.body).filter(
+    //   (field) => !allowedFields.includes(field)
+    // );
 
-    if (unsupportedFields.length) {
-      return res.status(400).json({
-        message: "Unsupported update fields.",
-        fields: unsupportedFields,
-      });
-    }
+  
 
     if (
       req.body.isPrivate !== undefined &&

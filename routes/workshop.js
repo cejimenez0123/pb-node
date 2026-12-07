@@ -8,6 +8,7 @@ const sendNotification = require('../utils/sendNotifications');
 const Paths = require('../utils/Paths');
 const haversineDistance = require('../utils/haversineDistance');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles');
+const findOrCreateLocation = require('../utils/findOrCreateLocation');
 // const attachBlockedProfiles = require('../middleware/attechBlockedProfiles');
 
 
@@ -579,35 +580,110 @@ const roleTypes = {owner:"owner",
   commenter:"commenter",
   writer:"writer"
 }
-router.post("/group/join", async (req, res) => {
-  try {
 
-    const { story, storyId, location,profile,mode } = req.body || {};
-   
-const profileId = profile.id
+router.post("/group/join", authMiddleware, async (req, res) => {
+  try {
+    const {
+      story,
+      storyId,
+      location,
+      mode,
+      isGlobal = true,
+    } = req.body || {};
+
+    const profileId = req.user?.profiles?.[0]?.id;
+
     if (!profileId) {
       return res.status(401).json({
-        error: "Profile is required",
+        error: "Authenticated profile required.",
       });
     }
 
-    if (![roleTypes.commenter,roleTypes.reader,roleTypes.writer].includes(mode)) {
+    const allowedModes = [
+      roleTypes.reader,
+      roleTypes.commenter,
+      roleTypes.writer,
+    ];
+
+    if (!allowedModes.includes(mode)) {
       return res.status(400).json({
-        error: "Invalid workshop mode",
+        error: "Invalid workshop mode.",
       });
+    }
+
+    const isReader = mode === roleTypes.reader;
+    const isCommenter = mode === roleTypes.commenter;
+    const isWriter = mode === roleTypes.writer;
+    const isParticipant = isReader || isCommenter;
+
+    /*
+     * LOCATION
+     */
+    let locationId = null;
+
+    if (!isGlobal) {
+      if (location?.id) {
+        locationId = location.id;
+      } else if (
+        location?.latitude !== undefined &&
+        location?.latitude !== null &&
+        location?.latitude !== "" &&
+        location?.longitude !== undefined &&
+        location?.longitude !== null &&
+        location?.longitude !== ""
+      ) {
+        const latitude = Number(location.latitude);
+        const longitude = Number(location.longitude);
+
+        if (
+          Number.isFinite(latitude) &&
+          Number.isFinite(longitude)
+        ) {
+          const resolvedLocation = await findOrCreateLocation({
+            latitude,
+            longitude,
+            city: location.city || "",
+          });
+
+          locationId = resolvedLocation.id;
+        }
+      }
+
+      if (!locationId) {
+        return res.status(400).json({
+          error: "A location is required for local workshops.",
+        });
+      }
     }
 
     /*
-     * Get feedback workshops ordered by activity.
-     *
-     * Activity is based on the most recently added story.
-     * Empty workshops fall back to Collection.created.
+     * WORKSHOP SCOPE
+     */
+    const workshopScope = isGlobal
+      ? {
+          isGlobal: true,
+        }
+      : {
+          OR: [
+            {
+              isGlobal: false,
+              locationId,
+            },
+            {
+              isGlobal: true,
+            },
+          ],
+        };
+
+    /*
+     * FETCH WORKSHOPS
      */
     const getWorkshops = async () => {
       const workshops = await prisma.collection.findMany({
         where: {
           type: "feedback",
           isWorkshop: true,
+          ...workshopScope,
         },
         include: {
           storyIdList: {
@@ -642,10 +718,7 @@ const profileId = profile.id
     };
 
     /*
-     * Count distinct participants with stories assigned.
-     *
-     * Membership roles are intentionally NOT used for capacity,
-     * because readers also receive writer membership.
+     * AUTHOR CAPACITY
      */
     const getActiveAuthors = (workshop) => {
       return new Set(
@@ -660,10 +733,7 @@ const profileId = profile.id
     };
 
     /*
-     * Everyone who joins a workshop receives writer membership.
-     *
-     * Existing memberships are normalized to writer.
-     * The compound unique key prevents duplicate memberships.
+     * MEMBERSHIP
      */
     const ensureWriterMembership = async ({
       collectionId,
@@ -682,7 +752,10 @@ const profileId = profile.id
         });
 
       if (existingRole) {
-        if (existingRole.role !== "writer") {
+        if (
+          existingRole.role !== "writer" ||
+          !existingRole.approved
+        ) {
           existingRole = await prisma.roleToCollection.update({
             where: {
               id: existingRole.id,
@@ -707,7 +780,6 @@ const profileId = profile.id
           },
         });
       } catch (error) {
-        // Another request may have created the membership.
         if (error.code !== "P2002") {
           throw error;
         }
@@ -721,7 +793,10 @@ const profileId = profile.id
           throw error;
         }
 
-        if (existingRole.role !== "writer") {
+        if (
+          existingRole.role !== "writer" ||
+          !existingRole.approved
+        ) {
           existingRole = await prisma.roleToCollection.update({
             where: {
               id: existingRole.id,
@@ -737,186 +812,151 @@ const profileId = profile.id
       }
     };
 
-
-    //   if (existingLink) {
-    //     await prisma.story.update({
-    //       where: {
-    //         id: storyId,
-    //       },
-    //       data: {
-    //         status: "fragment",
-    //         feedbackRequestedAt: null,
-    //       },
-    //     });
-
-    //     return {
-    //       assigned: false,
-    //       alreadyAssigned: true,
-    //       collectionId: existingLink.collectionId,
-    //     };
-    //   }
-
-    //   try {
-    //     await prisma.storyToCollection.create({
-    //       data: {
-    //         storyId,
-    //         collectionId,
-    //         profileId,
-    //       },
-    //     });
-    //   } catch (error) {
-    //     // Handles a duplicate assignment created concurrently
-    //     // by another server process.
-    //     if (error.code !== "P2002") {
-    //       throw error;
-    //     }
-
-    //     const existingLink =
-    //       await prisma.storyToCollection.findFirst({
-    //         where: {
-    //           storyId,
-    //         },
-    //       });
-
-    //     if (!existingLink) {
-    //       throw error;
-    //     }
-
-    //     await prisma.story.update({
-    //       where: {
-    //         id: storyId,
-    //       },
-    //       data: {
-    //         status: "fragment",
-    //         feedbackRequestedAt: null,
-    //       },
-    //     });
-
-    //     return {
-    //       assigned: false,
-    //       alreadyAssigned: true,
-    //       collectionId: existingLink.collectionId,
-    //     };
-    //   }
-
-    //   await prisma.story.update({
-    //     where: {
-    //       id: storyId,
-    //     },
-    //     data: {
-    //       status: "fragment",
-    //       feedbackRequestedAt: null,
-    //     },
-    //   });
-
-    //   return {
-    //     assigned: true,
-    //     alreadyAssigned: false,
-    //     collectionId,
-    //   };
-    // };
-const addStoryToWorkshop = async ({
-  storyId,
-  collectionId,
-  profileId,
-}) => {
-  // A story must only have one workshop assignment.
-  const existingLink = await prisma.storyToCollection.findFirst({
-    where: {
-      storyId,
-    },
-  });
-
-  if (existingLink) {
-    await prisma.story.update({
-      where: { id: storyId },
-      data: {
-        status: "fragment",
-        feedbackRequestedAt: null,
-      },
-    });
-
-    return {
-      assigned: false,
-      alreadyAssigned: true,
-      collectionId: existingLink.collectionId,
-    };
-  }
-
-  try {
-    await prisma.storyToCollection.create({
-      data: {
-        storyId,
-        collectionId,
-        profileId,
-      },
-    });
-  } catch (error) {
-    if (error.code !== "P2002") {
-      throw error;
-    }
-
-    // Another request may have assigned it concurrently.
-    const existingLink = await prisma.storyToCollection.findFirst({
-      where: {
-        storyId,
-      },
-    });
-
-    if (!existingLink) {
-      throw error;
-    }
-
-    await prisma.story.update({
-      where: { id: storyId },
-      data: {
-        status: "fragment",
-        feedbackRequestedAt: null,
-      },
-    });
-
-    return {
-      assigned: false,
-      alreadyAssigned: true,
-      collectionId: existingLink.collectionId,
-    };
-  }
-
-  await prisma.story.update({
-    where: { id: storyId },
-    data: {
-      status: "fragment",
-      feedbackRequestedAt: null,
-    },
-  });
-
-  return {
-    assigned: true,
-    alreadyAssigned: false,
-    collectionId,
-  };
-};
     /*
-     * READER MODE
-     *
-     * Readers join an existing workshop with content.
-     * They receive writer membership but do not consume
-     * a submission slot.
+     * ADD STORY TO WORKSHOP
      */
-    if (mode === "reader") {
+    const addStoryToWorkshop = async ({
+      storyId,
+      collectionId,
+      profileId,
+    }) => {
+      if (!storyId || !collectionId || !profileId) {
+        return {
+          assigned: false,
+          alreadyAssigned: false,
+          collectionId: null,
+        };
+      }
+
+      const existingLink =
+        await prisma.storyToCollection.findFirst({
+          where: {
+            storyId,
+          },
+        });
+
+      if (existingLink) {
+        await prisma.story.update({
+          where: {
+            id: storyId,
+          },
+          data: {
+            status: "fragment",
+            feedbackRequestedAt: null,
+          },
+        });
+
+        return {
+          assigned: false,
+          alreadyAssigned: true,
+          collectionId: existingLink.collectionId,
+        };
+      }
+
+      try {
+        await prisma.storyToCollection.create({
+          data: {
+            storyId,
+            collectionId,
+            profileId,
+          },
+        });
+      } catch (error) {
+        if (error.code !== "P2002") {
+          throw error;
+        }
+
+        const existingLink =
+          await prisma.storyToCollection.findFirst({
+            where: {
+              storyId,
+            },
+          });
+
+        if (!existingLink) {
+          throw error;
+        }
+
+        await prisma.story.update({
+          where: {
+            id: storyId,
+          },
+          data: {
+            status: "fragment",
+            feedbackRequestedAt: null,
+          },
+        });
+
+        return {
+          assigned: false,
+          alreadyAssigned: true,
+          collectionId: existingLink.collectionId,
+        };
+      }
+
+      await prisma.story.update({
+        where: {
+          id: storyId,
+        },
+        data: {
+          status: "fragment",
+          feedbackRequestedAt: null,
+        },
+      });
+
+      return {
+        assigned: true,
+        alreadyAssigned: false,
+        collectionId,
+      };
+    };
+
+    /*
+     * CREATE WORKSHOP
+     *
+     * Uses the existing helper so workshop creation
+     * remains consistent throughout the application.
+     */
+    const createWorkshop = async (authorId) => {
+      const profile = await prisma.profile.findUnique({
+        where: {
+          id: authorId,
+        },
+        include: {
+          location: true,
+        },
+      });
+
+      if (!profile) {
+        throw new Error(
+          `Profile not found: ${authorId}`
+        );
+      }
+
+      return createNewWorkshopCollection({
+        profile,
+        isGlobal: Boolean(isGlobal),
+      });
+    };
+
+    /*
+     * READER / COMMENTER MODE
+     *
+     * No story required.
+     * If no populated workshop exists, create one.
+     */
+    if (isParticipant) {
       const workshops = await getWorkshops();
 
-      const targetWorkshop = workshops.find(
-        (workshop) => workshop.storyIdList.length > 0
+      let targetWorkshop = workshops.find(
+        (workshop) => workshop.storyIdList?.length > 0
       );
 
+      let created = false;
+
       if (!targetWorkshop) {
-        return res.json({
-          joined: false,
-          queued: false,
-          created: false,
-          collection: null,
-        });
+        targetWorkshop = await createWorkshop(profileId);
+        created = true;
       }
 
       await ensureWriterMembership({
@@ -933,38 +973,67 @@ const addStoryToWorkshop = async ({
       return res.json({
         joined: true,
         queued: false,
-        created: false,
+        created,
         collection,
       });
     }
 
     /*
-     * FEEDBACK MODE
+     * WRITER MODE
      */
-    if (!story?.id) {
+    const submissionId = story?.id || storyId;
+
+    if (!submissionId) {
       return res.status(400).json({
-        error: "Story is required",
+        error: "Story is required for writer mode.",
       });
     }
 
     const ownedStory = await prisma.story.findFirst({
       where: {
-        id: storyId,
+        id: submissionId,
         authorId: profileId,
       },
     });
 
     if (!ownedStory) {
       return res.status(403).json({
-        error: "You can only request feedback for your own story",
+        error: "You can only request feedback for your own story.",
       });
     }
 
     /*
-     * Serialize the entire feedback queue operation.
-     *
-     * Re-fetch the story inside the lock because another
-     * request may have processed it while this request waited.
+     * EXISTING ASSIGNMENT
+     */
+    const existingAssignment =
+      await prisma.storyToCollection.findFirst({
+        where: {
+          storyId: ownedStory.id,
+        },
+      });
+
+    if (existingAssignment) {
+      await ensureWriterMembership({
+        collectionId: existingAssignment.collectionId,
+        profileId,
+      });
+
+      const collection = await prisma.collection.findUnique({
+        where: {
+          id: existingAssignment.collectionId,
+        },
+      });
+
+      return res.json({
+        joined: true,
+        queued: false,
+        created: false,
+        collection,
+      });
+    }
+
+    /*
+     * FIFO QUEUE
      */
     const result = await withWorkshopQueueLock(async () => {
       const freshStory = await prisma.story.findFirst({
@@ -975,33 +1044,22 @@ const addStoryToWorkshop = async ({
       });
 
       if (!freshStory) {
-        throw new Error("Story could not be found");
+        throw new Error("Story could not be found.");
       }
 
       /*
-       * Check for an existing assignment before checking
-       * whether the story is already queued.
+       * Recheck assignment inside the lock.
        */
-      const existingAssignment =
+      const existingLink =
         await prisma.storyToCollection.findFirst({
           where: {
             storyId: freshStory.id,
           },
         });
 
-      if (existingAssignment) {
-        await prisma.story.update({
-          where: {
-            id: freshStory.id,
-          },
-          data: {
-            status: "fragment",
-            feedbackRequestedAt: null,
-          },
-        });
-
+      if (existingLink) {
         await ensureWriterMembership({
-          collectionId: existingAssignment.collectionId,
+          collectionId: existingLink.collectionId,
           profileId,
         });
 
@@ -1011,54 +1069,35 @@ const addStoryToWorkshop = async ({
           created: false,
           collection: await prisma.collection.findUnique({
             where: {
-              id: existingAssignment.collectionId,
+              id: existingLink.collectionId,
             },
           }),
         };
       }
 
       /*
-       * Don't enqueue the same story twice.
-       * Preserve its original FIFO position.
+       * Preserve existing FIFO position.
        */
-      
-      // if (
-      //   freshStory.status === "workshop" &&
-      //   freshStory.feedbackRequestedAt
-      // ) {
-      //   return {
-      //     joined: false,
-      //     queued: true,
-      //     created: false,
-      //     collection: null,
-      //     message: "Story is already waiting for feedback",
-      //   };
-      // }
-
-      /*
-       * Add the story to the FIFO feedback pool.
-       */
-      await prisma.story.update({
-        where: {
-          id: freshStory.id,
-        },
-        data: {
-          status: "workshop",
-          feedbackRequestedAt: new Date(),
-        },
-      });
+      if (
+        freshStory.status !== "workshop" ||
+        !freshStory.feedbackRequestedAt
+      ) {
+        await prisma.story.update({
+          where: {
+            id: freshStory.id,
+          },
+          data: {
+            status: "workshop",
+            feedbackRequestedAt: new Date(),
+          },
+        });
+      }
 
       let assignedCollectionId = null;
       let createdForUser = false;
 
       /*
        * PROCESS FIFO QUEUE
-       *
-       * Process one story at a time.
-       * This makes it easier to enforce:
-       * - Six distinct active submitters per workshop.
-       * - One active submission per author per workshop.
-       * - Existing assignments are reconciled.
        */
       while (true) {
         const queuedStory = await prisma.story.findFirst({
@@ -1086,19 +1125,16 @@ const addStoryToWorkshop = async ({
         }
 
         /*
-         * Reconcile an existing story assignment.
-         *
-         * This story is no longer queued, so the next
-         * iteration can continue with the next FIFO entry.
+         * Reconcile existing assignments.
          */
-        const existingLink =
+        const queuedAssignment =
           await prisma.storyToCollection.findFirst({
             where: {
               storyId: queuedStory.id,
             },
           });
 
-        if (existingLink) {
+        if (queuedAssignment) {
           await prisma.story.update({
             where: {
               id: queuedStory.id,
@@ -1110,34 +1146,28 @@ const addStoryToWorkshop = async ({
           });
 
           await ensureWriterMembership({
-            collectionId: existingLink.collectionId,
+            collectionId: queuedAssignment.collectionId,
             profileId: queuedStory.authorId,
           });
 
           if (queuedStory.id === freshStory.id) {
-            assignedCollectionId = existingLink.collectionId;
+            assignedCollectionId =
+              queuedAssignment.collectionId;
           }
 
           continue;
         }
 
         /*
-         * Get workshops ordered by activity.
+         * Find a workshop with capacity.
          */
         const workshops = await getWorkshops();
 
-        /*
-         * Find the most recently active workshop that:
-         *
-         * 1. Has fewer than six distinct submitting authors.
-         * 2. Does not already have an active submission
-         *    from this author.
-         */
         let targetWorkshop = workshops.find((workshop) => {
           const activeAuthors = getActiveAuthors(workshop);
 
           return (
-            activeAuthors.size < 6 &&
+            hasWriterCapacity(workshop) &&
             !activeAuthors.has(queuedStory.authorId)
           );
         });
@@ -1145,40 +1175,18 @@ const addStoryToWorkshop = async ({
         let createdThisWorkshop = false;
 
         /*
-         * No suitable workshop exists.
-         * Create a new private workshop.
+         * Create a workshop when none has capacity.
          */
         if (!targetWorkshop) {
-          targetWorkshop = await prisma.collection.create({
-            data: {
-              title: "Feedback Workshop",
-              purpose: "Let's get feedback",
-              isPrivate: true,
-              isWorkshop: true,
-              type: "feedback",
-              isGlobal: true,
-              isOpenCollaboration: false,
-              profileId: queuedStory.authorId,
-
-              // Only use the current request's location
-              // for the current user's own story.
-              locationId:
-                queuedStory.id === freshStory.id
-                  ? location?.id || undefined
-                  : undefined,
-            },
-            include: {
-              storyIdList: true,
-            },
-          });
+          targetWorkshop = await createWorkshop(
+            queuedStory.authorId
+          );
 
           createdThisWorkshop = true;
         }
 
         /*
-         * Membership is independent of story assignment.
-         *
-         * Everyone joining receives writer membership.
+         * Add author membership.
          */
         await ensureWriterMembership({
           collectionId: targetWorkshop.id,
@@ -1186,7 +1194,7 @@ const addStoryToWorkshop = async ({
         });
 
         /*
-         * Attach the story.
+         * Assign story.
          */
         const assignment = await addStoryToWorkshop({
           storyId: queuedStory.id,
@@ -1195,7 +1203,7 @@ const addStoryToWorkshop = async ({
         });
 
         /*
-         * Record the current user's assigned workshop.
+         * Track current user's result.
          */
         if (queuedStory.id === freshStory.id) {
           assignedCollectionId = assignment.collectionId;
@@ -1204,15 +1212,10 @@ const addStoryToWorkshop = async ({
             createdForUser = createdThisWorkshop;
           }
         }
-
-        /*
-         * The story has either been assigned or reconciled.
-         * The next iteration processes the next FIFO story.
-         */
       }
 
       /*
-       * Return the current user's assigned workshop.
+       * RETURN ASSIGNMENT
        */
       if (assignedCollectionId) {
         const collection = await prisma.collection.findUnique({
@@ -1229,9 +1232,6 @@ const addStoryToWorkshop = async ({
         };
       }
 
-      /*
-       * The user's story remains in the feedback queue.
-       */
       return {
         joined: false,
         queued: true,
@@ -1245,56 +1245,710 @@ const addStoryToWorkshop = async ({
     console.error("Workshop join error:", error);
 
     return res.status(500).json({
-      error: "Unable to join workshop",
+      error: "Unable to join workshop.",
     });
   }
 });
 
+// router.post("/group/join", authMiddleware, async (req, res) => {
+//   try {
+//     const {
+//       story,
+//       storyId,
+//       location,
+//       mode,
+//       isGlobal = true,
+//     } = req.body || {};
+
+//     /*
+//      * AUTHENTICATION
+//      *
+//      * Never use profile.id from req.body.
+//      * The authenticated middleware must populate req.profile.
+//      */
+//     const profileId = req.user.profiles[0].id;
+
+//     if (!profileId) {
+//       return res.status(401).json({
+//         error: "Authenticated profile required.",
+//       });
+//     }
+
+//     /*
+//      * MODE VALIDATION
+//      */
+//     const allowedModes = [
+//       roleTypes.reader,
+//       roleTypes.commenter,
+//       roleTypes.writer,
+//     ];
+
+//     if (!allowedModes.includes(mode)) {
+//       return res.status(400).json({
+//         error: "Invalid workshop mode.",
+//       });
+//     }
+
+//     const isReader = mode === roleTypes.reader;
+//     const isCommenter = mode === roleTypes.commenter;
+//     const isWriter = mode === roleTypes.writer;
+//     const isParticipant = isReader || isCommenter;
+
+//     /*
+//      * LOCATION
+//      *
+//      * Global workshops do not require a location.
+//      * Local workshops must have a usable location.
+//      */
+//     let locationId = null;
+
+//     if (!isGlobal) {
+//       if (location?.id) {
+//         locationId = location.id;
+//       } else if (
+//         Number.isFinite(Number(location?.latitude)) &&
+//         Number.isFinite(Number(location?.longitude))
+//       ) {
+//         const resolvedLocation = await findOrCreateLocation({
+//           latitude: Number(location.latitude),
+//           longitude: Number(location.longitude),
+//           city: location.city || "",
+//         });
+
+//         locationId = resolvedLocation.id;
+//       }
+
+//       if (!locationId) {
+//         return res.status(400).json({
+//           error: "A location is required for local workshops.",
+//         });
+//       }
+//     }
+
+//     /*
+//      * WORKSHOP SCOPE
+//      *
+//      * Global users join global workshops.
+//      *
+//      * Local users can join workshops in their location,
+//      * with global workshops available as a fallback.
+//      */
+//     const workshopScope = isGlobal
+//       ? {
+//           isGlobal: true,
+//         }
+//       : {
+//           OR: [
+//             {
+//               isGlobal: false,
+//               locationId,
+//             },
+//             {
+//               isGlobal: true,
+//             },
+//           ],
+//         };
+
+//     /*
+//      * FETCH WORKSHOPS
+//      *
+//      * Activity is based on the most recently added story.
+//      * Empty workshops fall back to Collection.created.
+//      */
+//     const getWorkshops = async () => {
+//       const workshops = await prisma.collection.findMany({
+//         where: {
+//           type: "feedback",
+//           isWorkshop: true,
+//           ...workshopScope,
+//         },
+//         include: {
+//           storyIdList: {
+//             orderBy: {
+//               created: "desc",
+//             },
+//           },
+//         },
+//       });
+
+//       workshops.sort((a, b) => {
+//         const aActivity =
+//           a.storyIdList?.[0]?.created?.getTime?.() || 0;
+
+//         const bActivity =
+//           b.storyIdList?.[0]?.created?.getTime?.() || 0;
+
+//         if (aActivity === 0 && bActivity === 0) {
+//           return (
+//             (b.created?.getTime?.() || 0) -
+//             (a.created?.getTime?.() || 0)
+//           );
+//         }
+
+//         if (aActivity === 0) return 1;
+//         if (bActivity === 0) return -1;
+
+//         return bActivity - aActivity;
+//       });
+
+//       return workshops;
+//     };
+
+//     /*
+//      * ACTIVE AUTHORS
+//      *
+//      * Readers do not consume submission capacity.
+//      * Capacity is based on distinct story submitters.
+//      */
+//     const getActiveAuthors = (workshop) => {
+//       return new Set(
+//         (workshop.storyIdList || [])
+//           .map((link) => link.profileId)
+//           .filter(Boolean)
+//       );
+//     };
+
+//     const hasWriterCapacity = (workshop) => {
+//       return getActiveAuthors(workshop).size < 6;
+//     };
+
+//     /*
+//      * MEMBERSHIP
+//      *
+//      * All workshop participants receive writer membership
+//      * because that is how your existing workshop permissions
+//      * are structured.
+//      *
+//      * This does not assign a story or consume capacity.
+//      */
+//     const ensureWriterMembership = async ({
+//       collectionId,
+//       profileId,
+//     }) => {
+//       const where = {
+//         profileId_collectionId: {
+//           profileId,
+//           collectionId,
+//         },
+//       };
+
+//       let existingRole =
+//         await prisma.roleToCollection.findUnique({
+//           where,
+//         });
+
+//       if (existingRole) {
+//         if (
+//           existingRole.role !== "writer" ||
+//           !existingRole.approved
+//         ) {
+//           existingRole = await prisma.roleToCollection.update({
+//             where: {
+//               id: existingRole.id,
+//             },
+//             data: {
+//               role: "writer",
+//               approved: true,
+//             },
+//           });
+//         }
+
+//         return existingRole;
+//       }
+
+//       try {
+//         return await prisma.roleToCollection.create({
+//           data: {
+//             profileId,
+//             collectionId,
+//             role: "writer",
+//             approved: true,
+//           },
+//         });
+//       } catch (error) {
+//         if (error.code !== "P2002") {
+//           throw error;
+//         }
+
+//         existingRole =
+//           await prisma.roleToCollection.findUnique({
+//             where,
+//           });
+
+//         if (!existingRole) {
+//           throw error;
+//         }
+
+//         if (
+//           existingRole.role !== "writer" ||
+//           !existingRole.approved
+//         ) {
+//           existingRole = await prisma.roleToCollection.update({
+//             where: {
+//               id: existingRole.id,
+//             },
+//             data: {
+//               role: "writer",
+//               approved: true,
+//             },
+//           });
+//         }
+
+//         return existingRole;
+//       }
+//     };
+
+//     /*
+//      * ADD STORY TO WORKSHOP
+//      *
+//      * A story can only have one workshop assignment.
+//      */
+//     const addStoryToWorkshop = async ({
+//       storyId,
+//       collectionId,
+//       profileId,
+//     }) => {
+//       if(!storyId || !collectionId || !profileId){
+//         return {
+//           assigned: false,
+//           alreadyAssigned: false,
+//           collectionId: null,
+//         };
+//       }
+
+//       const existingLink =
+//         await prisma.storyToCollection.findFirst({
+//           where: {
+//             storyId,
+//           },
+//         });
+
+//       if (existingLink) {
+//         await prisma.story.update({
+//           where: {
+//             id: storyId,
+//           },
+//           data: {
+//             status: "fragment",
+//             feedbackRequestedAt: null,
+//           },
+//         });
+
+//         return {
+//           assigned: false,
+//           alreadyAssigned: true,
+//           collectionId: existingLink.collectionId,
+//         };
+//       }
+
+//       try {
+//         await prisma.storyToCollection.create({
+//           data: {
+//             storyId,
+//             collectionId,
+//             profileId,
+//           },
+//         });
+//       } catch (error) {
+//         if (error.code !== "P2002") {
+//           throw error;
+//         }
+
+//         const existingLink =
+//           await prisma.storyToCollection.findFirst({
+//             where: {
+//               storyId,
+//             },
+//           });
+
+//         if (!existingLink) {
+//           throw error;
+//         }
+
+//         await prisma.story.update({
+//           where: {
+//             id: storyId,
+//           },
+//           data: {
+//             status: "fragment",
+//             feedbackRequestedAt: null,
+//           },
+//         });
+
+//         return {
+//           assigned: false,
+//           alreadyAssigned: true,
+//           collectionId: existingLink.collectionId,
+//         };
+//       }
+
+//       await prisma.story.update({
+//         where: {
+//           id: storyId,
+//         },
+//         data: {
+//           status: "fragment",
+//           feedbackRequestedAt: null,
+//         },
+//       });
+
+//       return {
+//         assigned: true,
+//         alreadyAssigned: false,
+//         collectionId,
+//       };
+//     };
+
+//     /*
+//      * READER / COMMENTER MODE
+//      *
+//      * These users do not need stories.
+//      * They do not enter the submission queue.
+//      * They do not consume author capacity.
+//      */
+//     if (isParticipant) {
+//       const workshops = await getWorkshops();
+
+//       const targetWorkshop = workshops.find(
+//         (workshop) =>
+//           workshop.storyIdList?.length > 0
+//       );
+
+//       if (!targetWorkshop) {
+//         return res.json({
+//           joined: false,
+//           queued: false,
+//           created: false,
+//           collection: null,
+//           message: "No active workshop is currently available.",
+//         });
+//       }
+
+//       await ensureWriterMembership({
+//         collectionId: targetWorkshop.id,
+//         profileId,
+//       });
+
+//       const collection = await prisma.collection.findUnique({
+//         where: {
+//           id: targetWorkshop.id,
+//         },
+//       });
+
+//       return res.json({
+//         joined: true,
+//         queued: false,
+//         created: false,
+//         collection,
+//       });
+//     }
+
+//     /*
+//      * WRITER MODE
+//      *
+//      * Only writers need a story.
+//      *
+//      * Never trust the supplied story object.
+//      * Extract its ID and fetch the authoritative record.
+//      */
+//     const submissionId = story?.id || storyId;
+
+//     if (!submissionId) {
+//       return res.status(400).json({
+//         error: "Story is required for writer mode.",
+//       });
+//     }
+
+//     const ownedStory = await prisma.story.findFirst({
+//       where: {
+//         id: submissionId,
+//         authorId: profileId,
+//       },
+//     });
+
+//     if (!ownedStory) {
+//       return res.status(403).json({
+//         error: "You can only request feedback for your own story.",
+//       });
+//     }
+
+//     /*
+//      * EXISTING ASSIGNMENT CHECK
+//      *
+//      * Avoid unnecessary queue processing when the story
+//      * already belongs to a workshop.
+//      */
+//     const existingAssignment =
+//       await prisma.storyToCollection.findFirst({
+//         where: {
+//           storyId: ownedStory.id,
+//         },
+//       });
+
+//     if (existingAssignment) {
+//       await ensureWriterMembership({
+//         collectionId: existingAssignment.collectionId,
+//         profileId,
+//       });
+
+//       const collection = await prisma.collection.findUnique({
+//         where: {
+//           id: existingAssignment.collectionId,
+//         },
+//       });
+
+//       return res.json({
+//         joined: true,
+//         queued: false,
+//         created: false,
+//         collection,
+//       });
+//     }
+
+//     /*
+//      * FIFO QUEUE
+//      *
+//      * Serialize queue operations so concurrent requests
+//      * do not allocate the same capacity simultaneously.
+//      */
+//     const result = await withWorkshopQueueLock(async () => {
+//       const freshStory = await prisma.story.findFirst({
+//         where: {
+//           id: ownedStory.id,
+//           authorId: profileId,
+//         },
+//       });
+
+//       if (!freshStory) {
+//         throw new Error("Story could not be found.");
+//       }
+
+//       /*
+//        * Recheck assignment inside the lock.
+//        */
+//       const existingLink =
+//         await prisma.storyToCollection.findFirst({
+//           where: {
+//             storyId: freshStory.id,
+//           },
+//         });
+
+//       if (existingLink) {
+//         await ensureWriterMembership({
+//           collectionId: existingLink.collectionId,
+//           profileId,
+//         });
+
+//         return {
+//           joined: true,
+//           queued: false,
+//           created: false,
+//           collection: await prisma.collection.findUnique({
+//             where: {
+//               id: existingLink.collectionId,
+//             },
+//           }),
+//         };
+//       }
+
+//       /*
+//        * Preserve an existing FIFO position.
+//        */
+//       if (
+//         freshStory.status !== "workshop" ||
+//         !freshStory.feedbackRequestedAt
+//       ) {
+//         await prisma.story.update({
+//           where: {
+//             id: freshStory.id,
+//           },
+//           data: {
+//             status: "workshop",
+//             feedbackRequestedAt: new Date(),
+//           },
+//         });
+//       }
+
+//       let assignedCollectionId = null;
+//       let createdForUser = false;
+
+//       /*
+//        * PROCESS FIFO QUEUE
+//        *
+//        * Important:
+//        * This retains your existing global FIFO behavior.
+//        * Stories already in the queue are processed in order.
+//        */
+//       while (true) {
+//         const queuedStory = await prisma.story.findFirst({
+//           where: {
+//             status: "workshop",
+//             feedbackRequestedAt: {
+//               not: null,
+//             },
+//             authorId: {
+//               not: null,
+//             },
+//           },
+//           orderBy: [
+//             {
+//               feedbackRequestedAt: "asc",
+//             },
+//             {
+//               id: "asc",
+//             },
+//           ],
+//         });
+
+//         if (!queuedStory) {
+//           break;
+//         }
+
+//         /*
+//          * Reconcile existing assignments.
+//          */
+//         const queuedAssignment =
+//           await prisma.storyToCollection.findFirst({
+//             where: {
+//               storyId: queuedStory.id,
+//             },
+//           });
+
+//         if (queuedAssignment) {
+//           await prisma.story.update({
+//             where: {
+//               id: queuedStory.id,
+//             },
+//             data: {
+//               status: "fragment",
+//               feedbackRequestedAt: null,
+//             },
+//           });
+
+//           await ensureWriterMembership({
+//             collectionId: queuedAssignment.collectionId,
+//             profileId: queuedStory.authorId,
+//           });
+
+//           if (queuedStory.id === freshStory.id) {
+//             assignedCollectionId =
+//               queuedAssignment.collectionId;
+//           }
+
+//           continue;
+//         }
+
+//         /*
+//          * Find a workshop in the current request's scope.
+//          */
+//         const workshops = await getWorkshops();
+
+//         let targetWorkshop = workshops.find((workshop) => {
+//           const activeAuthors = getActiveAuthors(workshop);
+
+//           return (
+//             hasWriterCapacity(workshop) &&
+//             !activeAuthors.has(queuedStory.authorId)
+//           );
+//         });
+
+//         let createdThisWorkshop = false;
+
+//         /*
+//          * Create a workshop when capacity is unavailable.
+//          */
+//         if (!targetWorkshop) {
+//           targetWorkshop = await prisma.collection.create({
+//             data: {
+//               title: "Feedback Workshop",
+//               purpose: "Let's get feedback",
+//               isPrivate: true,
+//               isWorkshop: true,
+//               type: "feedback",
+//               isGlobal: Boolean(isGlobal),
+//               isOpenCollaboration: false,
+//               profileId: queuedStory.authorId,
+//               locationId: isGlobal ? undefined : locationId,
+//             },
+//             include: {
+//               storyIdList: true,
+//             },
+//           });
+
+//           createdThisWorkshop = true;
+//         }
+
+//         /*
+//          * Add the author as a workshop member.
+//          */
+//         await ensureWriterMembership({
+//           collectionId: targetWorkshop.id,
+//           profileId: queuedStory.authorId,
+//         });
+
+//         /*
+//          * Assign the story.
+//          */
+//         const assignment = await addStoryToWorkshop({
+//           storyId: queuedStory.id,
+//           collectionId: targetWorkshop.id,
+//           profileId: queuedStory.authorId,
+//         });
+
+//         /*
+//          * Track the current user's result.
+//          */
+//         if (queuedStory.id === freshStory.id) {
+//           assignedCollectionId = assignment.collectionId;
+
+//           if (assignment.assigned) {
+//             createdForUser = createdThisWorkshop;
+//           }
+//         }
+//       }
+
+//       /*
+//        * RETURN ASSIGNMENT
+//        */
+//       if (assignedCollectionId) {
+//         const collection = await prisma.collection.findUnique({
+//           where: {
+//             id: assignedCollectionId,
+//           },
+//         });
+
+//         return {
+//           joined: true,
+//           queued: false,
+//           created: createdForUser,
+//           collection,
+//         };
+//       }
+
+//       /*
+//        * STILL QUEUED
+//        */
+//       return {
+//         joined: false,
+//         queued: true,
+//         created: false,
+//         collection: null,
+//       };
+//     });
+
+//     return res.json(result);
+
+//   } catch (error) {
+//     console.error("Workshop join error:", error);
+
+//     return res.status(500).json({
+//       error: "Unable to join workshop.",
+//     });
+//   }
+// });
 
 
-async function findOrCreateLocation({latitude, longitude,city=""}) {
-  // 1. Try to find existing location
- 
-  let locale = await prisma.location.findFirst({
-     where: {
-          location_coords: {
-            latitude: latitude,
-            longitude: longitude,
-          },
-     }}
-  );
 
-  // 2. If not found, try to create it
-  if (!locale) {
-    try {
-      locale = await prisma.location.create({
-        data: { latitude, longitude,city },
-      });
-    
-    } catch (err) {
-      // 3. Handle race condition (unique constraint)
-      if (err.code === "P2002") {
-        locale = await prisma.location.findFirst({
-     where: {
-          location_coords: {
-            latitude: latitude,
-            longitude: longitude,
-          },
-        },
-        });
-        if (!locale) {
-          throw new Error(
-            "Failed to fetch location after P2002 – this should never happen"
-          );
-        }
-      } else {
-        throw err;
-      }
-    }
-  }
-
-  return locale;
-}
     router.post('/active-users',authMiddleware, async (req, res) => {
       try {
    

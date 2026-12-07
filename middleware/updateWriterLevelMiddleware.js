@@ -44,7 +44,7 @@ const updateWriterLevelMiddleware = asyncHandler(async (req, res, next) => {
       req.engagementData = engagementData
       req.storyLimit = newStoryLimit
       req.user = req.user
-      req.profile = userProfile
+      req.profile = req.user.profiles[0]
       let writerLevel= Math.round(newStoryLimit/8)
     
       // Update writer level only if the new limit differs from the current level

@@ -79,6 +79,7 @@ function authMiddleware(req, res, next) {
 
 
 const prisma = require("./db/index.js");
+const findOrCreateLocation = require("./utils/findOrCreateLocation.js");
 
 app.use(bodyParser.urlencoded({ extended: false }))
 
