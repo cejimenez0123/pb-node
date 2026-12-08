@@ -362,6 +362,7 @@ async function associateDeviceToken(token, userId, profileId = null) {
 // =====================================================
 
 
+
 router.post(
   "/device-token/associate",
   authMiddleware,
@@ -392,7 +393,7 @@ router.post(
         });
       }
 
-      // Resolve the profile from the authenticated user.
+      // Resolve the authenticated user's profile.
       const profile = await prisma.profile.findFirst({
         where: { userId },
         select: { id: true },
@@ -404,47 +405,51 @@ router.post(
         });
       }
 
-      await prisma.$transaction(async (tx) => {
-        // Remove an old token only if it belongs to this user.
-        if (
-          cleanPreviousToken &&
-          cleanPreviousToken !== cleanToken
-        ) {
-          await tx.deviceToken.deleteMany({
-            where: {
-              token: cleanPreviousToken,
-              userId,
-            },
-          });
-        }
-
-        // Create the token if it doesn't exist.
-        // Otherwise, update its ownership and profile association.
-        await tx.deviceToken.upsert({
+      // Remove the previous token only if it belongs to this user.
+      if (
+        cleanPreviousToken &&
+        cleanPreviousToken !== cleanToken
+      ) {
+        await prisma.deviceToken.deleteMany({
           where: {
-            token: cleanToken,
-          },
-
-          create: {
-            token: cleanToken,
-            platform,
+            token: cleanPreviousToken,
             userId,
-            profileId: profile.id,
-            notificationSlot: getNotificationSlot(),
-          },
-
-          update: {
-            platform,
-            userId,
-            profileId: profile.id,
           },
         });
+      }
+
+      // Create or update the current device token.
+      const deviceToken = await prisma.deviceToken.upsert({
+        where: {
+          token: cleanToken,
+        },
+
+        create: {
+          token: cleanToken,
+          platform,
+          userId,
+          profileId: profile.id,
+          notificationSlot: getNotificationSlot(),
+        },
+
+        update: {
+          platform,
+          userId,
+          profileId: profile.id,
+        },
+      });
+
+      console.log("DEVICE TOKEN ASSOCIATED:", {
+        deviceTokenId: deviceToken.id,
+        userId: deviceToken.userId,
+        profileId: deviceToken.profileId,
       });
 
       return res.json({
         success: true,
         registered: true,
         associated: true,
+        userId,
         profileId: profile.id,
       });
 
@@ -456,10 +461,12 @@ router.post(
 
       return res.status(500).json({
         error: "Failed to associate device token.",
+        details: error.message,
       });
     }
   }
 );
+
 // =====================================================
 // ASSOCIATE DEVICE WITH AUTHENTICATED USER
 // Called after login or account creation.
@@ -483,60 +490,7 @@ router.patch("/notifications/read", authMiddleware, async (req, res) => {
     });
   }
 });
-router.post("/device-token/associate", authMiddleware, async (req, res) => {
-  try {
-    const cleanToken = getCleanDeviceToken(req.body.token);
-    const userId = req.user?.id;
 
-    if (!cleanToken) {
-      return res.status(400).json({
-        error: "Missing or invalid device token",
-      });
-    }
-
-    if (!userId) {
-      return res.status(401).json({
-        error: "Unauthorized",
-      });
-    }
-
-    const profileId = req.user?.profiles?.[0]?.id || null;
-
-    const result = await associateDeviceToken(
-      cleanToken,
-      userId,
-      profileId
-    );
-
-    if (result.count === 0) {
-      const device = await prisma.deviceToken.findUnique({
-        where: { token: cleanToken },
-        select: { userId: true },
-      });
-
-      if (!device) {
-        return res.status(404).json({
-          error: "Device token has not been registered",
-        });
-      }
-
-      return res.status(409).json({
-        error: "Device token is already associated with another user",
-      });
-    }
-
-    return res.json({
-      success: true,
-      associated: true,
-    });
-  } catch (error) {
-    console.error("DEVICE_TOKEN_ASSOCIATION_ERROR:", error);
-
-    return res.status(500).json({
-      error: "Failed to associate device",
-    });
-  }
-});
 // router.patch("/notifications/read", authMiddleware, async (req, res) => {
 //   try {
 //  const profileId = getActiveProfileId(req, res);
