@@ -9,7 +9,7 @@ async function fetchPublicEvents(calendarId,days=7) {
 
   const res = await calendar({ version: "v3" }).events.list({
   calendarId,
-  key: process.env.GOOGLE_API_KEY,
+  key: process.env.GOOGLE_CALENDER_API_KEY,
   timeMin: now.toISOString(),
   timeMax: daysLater.toISOString(),
   singleEvents: true,
