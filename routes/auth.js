@@ -1103,7 +1103,14 @@ return res.json({
 });
 
 router.post("/session", async (req, res) => {
-  const { email, password,  identityToken, idToken } = req.body;
+const {
+  email,
+  password,
+  identityToken,
+  idToken,
+  deviceToken,
+  platform,
+} = req.body;
 
   try {
     let user = null;
@@ -1314,7 +1321,53 @@ const profile = await prisma.profile.findUnique({
       return res.status(403).json({ message: "Profile could not be loaded." });
     }
 
+// =====================================================
+// 📱 ASSOCIATE DEVICE TOKEN
+// =====================================================
+const cleanDeviceToken =
+  typeof deviceToken === "string" ? deviceToken.trim() : "";
 
+const cleanPlatform = ["ios", "android"].includes(platform)
+  ? platform
+  : null;
+
+if (cleanDeviceToken && cleanPlatform) {
+  try {
+    await prisma.deviceToken.upsert({
+      where: {
+        token: cleanDeviceToken,
+      },
+      create: {
+        token: cleanDeviceToken,
+        platform: cleanPlatform,
+        userId: freshUser.id,
+        profileId: profile.id,
+      },
+      update: {
+        platform: cleanPlatform,
+        userId: freshUser.id,
+        profileId: profile.id,
+      },
+    });
+
+    console.log("[SESSION] Device token associated:", {
+      userId: freshUser.id,
+      profileId: profile.id,
+      platform: cleanPlatform,
+    });
+  } catch (associationError) {
+    // Device association must never prevent login.
+    console.error(
+      "[SESSION] Device token association failed:",
+      associationError.message
+    );
+  }
+} else {
+  console.log("[SESSION] No valid device token supplied:", {
+    hasDeviceToken: Boolean(cleanDeviceToken),
+    platform,
+  });
+}
     const termsCurrent = freshUser.termsVersion === CURRENT_TERMS_VERSION;
 
     const token = jwt.sign(
