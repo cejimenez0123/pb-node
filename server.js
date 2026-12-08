@@ -98,7 +98,42 @@ setUpPassportLocal(passport);
 
 
 
+// ----------------------------------------------
+// Session and Passport middleware
+// ----------------------------------------------
 
+app.use(
+  session({
+    secret: process.env.JWT_SECRET,
+    resave: false,
+    saveUninitialized: true,
+    cookie: {
+      secure: false,
+    },
+  })
+);
+
+app.use(passport.initialize());
+app.use(passport.session());
+
+// ----------------------------------------------
+// API routes
+// ----------------------------------------------
+
+app.use("/api/photos", photoRoutes(authMiddleware));
+app.use("/api/algolia", algoliaRoutes(authMiddleware));
+app.use("/history", historyRoutes(authMiddleware));
+app.use("/like", likeRoutes(authMiddleware));
+app.use("/hashtag", hashtagRoutes(authMiddleware));
+app.use("/role", roleRoutes(authMiddleware));
+app.use("/auth", authRoutes(authMiddleware));
+app.use("/story", storyRoutes({ authMiddleware }));
+app.use("/profile", profileRoutes(authMiddleware));
+app.use("/collection", collectionRoutes(authMiddleware));
+app.use("/comment", commentRoutes(authMiddleware));
+app.use("/follow", followRoutes(authMiddleware));
+app.use("/workshop", workshopRoutes(authMiddleware));
+app.use("/events", eventRoutes(authMiddleware));
 app.get('/', (req, res, next) => {
 
     res.status(200).json({message:"Hello World. The app is working!"})
@@ -106,30 +141,30 @@ app.get('/', (req, res, next) => {
 
 
 
-app.use("/api/photos", photoRoutes(authMiddleware));
-app.use("/api/algolia",algoliaRoutes(authMiddleware))
-app.use("/history",historyRoutes(authMiddleware))
-app.use("/like",likeRoutes(authMiddleware))
-app.use("/hashtag",hashtagRoutes(authMiddleware))
-app.use("/role",roleRoutes(authMiddleware))
-app.use("/auth",authRoutes(authMiddleware))
-app.use("/story",storyRoutes({authMiddleware}))
-app.use("/profile",profileRoutes(authMiddleware))
-app.use("/collection",collectionRoutes(authMiddleware))
-app.use("/comment",commentRoutes(authMiddleware))
-app.use("/follow",followRoutes(authMiddleware))
-app.use("/workshop",workshopRoutes(authMiddleware))
-app.use("/events",eventRoutes(authMiddleware))
-app.use(
-    session({
-    secret: process.env.JWT_SECRET,resave: false,
-    saveUninitialized: true,
-    cookie: { secure: false },
-    }))
+// app.use("/api/photos", photoRoutes(authMiddleware));
+// app.use("/api/algolia",algoliaRoutes(authMiddleware))
+// app.use("/history",historyRoutes(authMiddleware))
+// app.use("/like",likeRoutes(authMiddleware))
+// app.use("/hashtag",hashtagRoutes(authMiddleware))
+// app.use("/role",roleRoutes(authMiddleware))
+// app.use("/auth",authRoutes(authMiddleware))
+// app.use("/story",storyRoutes({authMiddleware}))
+// app.use("/profile",profileRoutes(authMiddleware))
+// app.use("/collection",collectionRoutes(authMiddleware))
+// app.use("/comment",commentRoutes(authMiddleware))
+// app.use("/follow",followRoutes(authMiddleware))
+// app.use("/workshop",workshopRoutes(authMiddleware))
+// app.use("/events",eventRoutes(authMiddleware))
+// app.use(
+//     session({
+//     secret: process.env.JWT_SECRET,resave: false,
+//     saveUninitialized: true,
+//     cookie: { secure: false },
+//     }))
 
 
-    app.use(passport.session());
-    app.use(passport.initialize());
+//     app.use(passport.session());
+//     app.use(passport.initialize());
 
 
 const activeUsers = new Map();
