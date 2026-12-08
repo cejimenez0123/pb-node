@@ -6,7 +6,7 @@ const Paths = require("./Paths");
 
 const provider = new apn.Provider({
   token: {
-    key: "./AuthKey_ZH9A97395R.p8",
+    key: "./AuthKey_Y65GXURRX2.p8",
     keyId: process.env.APPLE_KEY_ID,
     teamId: process.env.APPLE_TEAM_ID,
   },
