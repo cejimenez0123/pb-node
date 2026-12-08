@@ -361,52 +361,105 @@ async function associateDeviceToken(token, userId, profileId = null) {
 // Public: called when the native app registers for push.
 // =====================================================
 
-router.post("/device-token", async (req, res) => {
-  try {
-    const cleanToken = getCleanDeviceToken(req.body.token);
-    const { platform } = req.body;
 
-    if (!cleanToken) {
-      return res.status(400).json({
-        error: "Missing or invalid device token",
+router.post(
+  "/device-token/associate",
+  authMiddleware,
+  async (req, res) => {
+    try {
+      const userId = req.user?.id;
+      const cleanToken = getCleanDeviceToken(req.body?.token);
+      const cleanPreviousToken = getCleanDeviceToken(
+        req.body?.previousToken
+      );
+      const { platform } = req.body || {};
+
+      if (!userId) {
+        return res.status(401).json({
+          error: "Authentication required.",
+        });
+      }
+
+      if (!cleanToken) {
+        return res.status(400).json({
+          error: "Missing or invalid device token.",
+        });
+      }
+
+      if (!["ios", "android"].includes(platform)) {
+        return res.status(400).json({
+          error: "Unsupported device platform.",
+        });
+      }
+
+      // Resolve the profile from the authenticated user.
+      const profile = await prisma.profile.findFirst({
+        where: { userId },
+        select: { id: true },
+      });
+
+      if (!profile?.id) {
+        return res.status(403).json({
+          error: "Authenticated profile required.",
+        });
+      }
+
+      await prisma.$transaction(async (tx) => {
+        // Remove an old token only if it belongs to this user.
+        if (
+          cleanPreviousToken &&
+          cleanPreviousToken !== cleanToken
+        ) {
+          await tx.deviceToken.deleteMany({
+            where: {
+              token: cleanPreviousToken,
+              userId,
+            },
+          });
+        }
+
+        // Create the token if it doesn't exist.
+        // Otherwise, update its ownership and profile association.
+        await tx.deviceToken.upsert({
+          where: {
+            token: cleanToken,
+          },
+
+          create: {
+            token: cleanToken,
+            platform,
+            userId,
+            profileId: profile.id,
+            notificationSlot: getNotificationSlot(),
+          },
+
+          update: {
+            platform,
+            userId,
+            profileId: profile.id,
+          },
+        });
+      });
+
+      return res.json({
+        success: true,
+        registered: true,
+        associated: true,
+        profileId: profile.id,
+      });
+
+    } catch (error) {
+      console.error(
+        "DEVICE_TOKEN_ASSOCIATION_ERROR:",
+        error
+      );
+
+      return res.status(500).json({
+        error: "Failed to associate device token.",
       });
     }
-
-    if (!["ios", "android"].includes(platform)) {
-      return res.status(400).json({
-        error: "Unsupported device platform",
-      });
-    }
-
-    await prisma.deviceToken.upsert({
-      where: { token: cleanToken },
-
-      create: {
-        token: cleanToken,
-        platform,
-        notificationSlot: getNotificationSlot(),
-      },
-
-      // Preserve ownership, creation date, schedule, and tracking.
-      update: {
-        platform,
-      },
-    });
-
-    return res.json({
-      success: true,
-      registered: true,
-    });
-  } catch (error) {
-    console.error("DEVICE_TOKEN_ERROR:", error);
-
-    return res.status(500).json({
-      error: "Failed to register device",
-    });
   }
-});
-
-
+);
 // =====================================================
 // ASSOCIATE DEVICE WITH AUTHENTICATED USER
 // Called after login or account creation.

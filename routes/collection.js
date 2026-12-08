@@ -5,7 +5,6 @@ const indexNames = require('../utils/indexNames');
 const client = require('../utils/algoliaClient');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles');
 const optionalAuth = require('../middleware/optionalAuth');
-const optionalAuthMiddleware = require('../middleware/optionalAuthMiddleware');
 const router = express.Router()
 const RECENCY_WEIGHT = 0.8;
 const APPROVAL_WEIGHT = 0.2;
