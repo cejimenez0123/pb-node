@@ -131,13 +131,13 @@ dist
 .pnp.*
 
 /generated/prisma
-
+/scripts/
 /generated/prisma
 
 /generated/prisma
 serviceAccountKey.json
 /src/generated/prisma
-/src/scripts
+/src/scripts/*
 /src/generated/prisma
 
 /src/generated/prisma
