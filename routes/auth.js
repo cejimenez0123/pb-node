@@ -430,38 +430,74 @@ router.post("/apply", async (req, res) => {
      * Only claim an unassociated device or a device
      * already associated with this same user.
      */
-    if (cleanDeviceToken) {
-      try {
-        const association = await prisma.deviceToken.updateMany({
-          where: {
-            token: cleanDeviceToken,
-            OR: [
-              {
-                userId: null,
-              },
-              {
-                userId: user.id,
-              },
-            ],
-          },
-          data: {
-            userId: user.id,
-          },
-        });
+    console.log("[SESSION PUSH] Received:", {
+  hasDeviceToken: Boolean(deviceToken),
+  platform,
+});
 
-        if (association.count === 0) {
-          console.warn(
-            "APPLICATION_DEVICE_ASSOCIATION_SKIPPED:",
-            "Device token was not found or is associated with another user."
-          );
-        }
-      } catch (associationError) {
-        console.error(
-          "APPLICATION_DEVICE_ASSOCIATION_ERROR:",
-          associationError
-        );
-      }
-    }
+if (cleanDeviceToken && cleanPlatform) {
+  try {
+    const device = await prisma.deviceToken.upsert({
+      where: {
+        token: cleanDeviceToken,
+      },
+      create: {
+        token: cleanDeviceToken,
+        platform: cleanPlatform,
+        userId: freshUser.id,
+        profileId: profile.id,
+      },
+      update: {
+        platform: cleanPlatform,
+        userId: freshUser.id,
+        profileId: profile.id,
+      },
+    });
+
+    console.log("[SESSION PUSH] Associated:", {
+      deviceId: device.id,
+      userId: device.userId,
+      profileId: device.profileId,
+      platform: device.platform,
+    });
+  } catch (error) {
+    console.error("[SESSION PUSH] Association failed:", error);
+  }
+} else {
+  console.log("[SESSION PUSH] Skipped: token or platform missing");
+}
+    // if (cleanDeviceToken) {
+    //   try {
+    //     const association = await prisma.deviceToken.updateMany({
+    //       where: {
+    //         token: cleanDeviceToken,
+    //         OR: [
+    //           {
+    //             userId: null,
+    //           },
+    //           {
+    //             userId: user.id,
+    //           },
+    //         ],
+    //       },
+    //       data: {
+    //         userId: user.id,
+    //       },
+    //     });
+
+    //     if (association.count === 0) {
+    //       console.warn(
+    //         "APPLICATION_DEVICE_ASSOCIATION_SKIPPED:",
+    //         "Device token was not found or is associated with another user."
+    //       );
+    //     }
+    //   } catch (associationError) {
+    //     console.error(
+    //       "APPLICATION_DEVICE_ASSOCIATION_ERROR:",
+    //       associationError
+    //     );
+    //   }
+    // }
 
     /*
      * Review / approval link.
