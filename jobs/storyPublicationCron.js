@@ -157,17 +157,17 @@ async function runStoryPublicationJobs() {
 }
 
 function registerStoryPublicationCron() {
-  cron.schedule(
-    "*/5 * * * *",
-    () => {
-      runStoryPublicationJobs().catch((error) => {
-        console.error("[story-publication] Cron failed:", error);
-      });
-    },
-    {
-      timezone: "America/New_York",
-    }
-  );
+  // cron.schedule(
+  //   "* * * * *",
+  //   () => {
+  //     runStoryPublicationJobs().catch((error) => {
+  //       console.error("[story-publication] Cron failed:", error);
+  //     });
+  //   },
+  //   {
+  //     timezone: "America/New_York",
+  //   }
+  // );
 
   console.log(
     "[story-publication] Registered: every 5 minutes"

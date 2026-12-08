@@ -363,16 +363,19 @@ async function associateDeviceToken(token, userId, profileId = null) {
 
 
 
+
 router.post(
   "/device-token/associate",
   authMiddleware,
   async (req, res) => {
     try {
       const userId = req.user?.id;
+
       const cleanToken = getCleanDeviceToken(req.body?.token);
       const cleanPreviousToken = getCleanDeviceToken(
         req.body?.previousToken
       );
+
       const { platform } = req.body || {};
 
       if (!userId) {
@@ -393,17 +396,11 @@ router.post(
         });
       }
 
-      // Resolve the authenticated user's profile.
+      // A profile is optional. User association is authoritative.
       const profile = await prisma.profile.findFirst({
         where: { userId },
         select: { id: true },
       });
-
-      if (!profile?.id) {
-        return res.status(403).json({
-          error: "Authenticated profile required.",
-        });
-      }
 
       // Remove the previous token only if it belongs to this user.
       if (
@@ -418,7 +415,6 @@ router.post(
         });
       }
 
-      // Create or update the current device token.
       const deviceToken = await prisma.deviceToken.upsert({
         where: {
           token: cleanToken,
@@ -428,14 +424,14 @@ router.post(
           token: cleanToken,
           platform,
           userId,
-          profileId: profile.id,
+          profileId: profile?.id || null,
           notificationSlot: getNotificationSlot(),
         },
 
         update: {
           platform,
           userId,
-          profileId: profile.id,
+          profileId: profile?.id || null,
         },
       });
 
@@ -450,7 +446,7 @@ router.post(
         registered: true,
         associated: true,
         userId,
-        profileId: profile.id,
+        profileId: profile?.id || null,
       });
 
     } catch (error) {
@@ -466,6 +462,7 @@ router.post(
     }
   }
 );
+
 
 // =====================================================
 // ASSOCIATE DEVICE WITH AUTHENTICATED USER
