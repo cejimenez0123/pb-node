@@ -2,7 +2,7 @@ const apn = require('apn');
 
 const provider = new apn.Provider({
     token: {
-        key: './AuthKey_ZH9A97395R.p8',
+        key: './AuthKey_38NW32XQDX.p8',
         keyId: process.env.APPLE_KEY_ID,
         teamId: process.env.APPLE_TEAM_ID
     },
