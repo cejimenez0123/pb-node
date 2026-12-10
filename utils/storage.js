@@ -1,5 +1,5 @@
 const { initializeApp } = require("firebase/app");
-const { getStorage,getDownloadURL,ref } = require("firebase/storage")
+const { getStorage } = require("firebase/storage")
 const config = { apiKey:process.env.VITE_FIREBASE_API_KEY,
   authDomain:process.env.VITE_AUTH_DOMAIN,
   databaseURL: process.env.VITE_DATABASE_URL,
