@@ -1145,10 +1145,11 @@ const isBetaReader = story.betaReaders.some(
 });
 
 
+
 router.put("/:id", ...allMiddlewares, async (req, res) => {
   try {
     const storyId = req.params.id;
-   const profileId = req.user?.profiles?.[0]?.id;
+    const profileId = req.user?.profiles?.[0]?.id;
     const now = new Date();
 
     if (!profileId) {
@@ -1166,53 +1167,35 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
         message: "Invalid story update.",
       });
     }
-const contentFields = [
-  "title",
-  "data",
-  "description",
-  "commentable",
-  "isPrivate",
-  "status",
-  "needsFeedback",
-  "commentable",
-  "type",
 
-];
+    // Fields that constitute an edit.
+    // These are locked after publication.
+    const editingFields = [
+      "title",
+      "data",
+      "description",
+      "commentable",
+      "type",
+      "status",
+      "needsFeedback",
+    ];
 
-const hasContentChanges = contentFields.some(
-  (field) => req.body[field] !== undefined
-);
-//  const contentFields = [
-//   "id",
-//   "title",
-//   "data",
-//   "description",
-//   "isPrivate",
-//   "version",
-//   "visibilityVersion",
-//   "authorId",
-//   "commentable",
-//   "status",
-//   "lastPublicUpdatedAt",
-//   "publicNotificationSentAt",
-//   "publicNotificationClaimedAt",
-//   "finishedAt",
-//   "priority",
-//   "googleCalendarId",
-//   "feedbackRequestedAt",
-//   "type",
-//   "needsFeedback",
-//   "page",
+    // Fields that can change independently.
+    const visibilityFields = ["isPrivate"];
 
-// ];
+    const hasEditingChanges = editingFields.some(
+      (field) => req.body[field] !== undefined
+    );
 
-    const allowedFields =contentFields
+    const hasVisibilityChanges = visibilityFields.some(
+      (field) => req.body[field] !== undefined
+    );
 
-    // const unsupportedFields = Object.keys(req.body).filter(
-    //   (field) => !allowedFields.includes(field)
-    // );
-
-  
+    if (!hasEditingChanges && !hasVisibilityChanges) {
+      return res.status(400).json({
+        message: "No changes supplied.",
+      });
+    }
 
     if (
       req.body.isPrivate !== undefined &&
@@ -1223,7 +1206,20 @@ const hasContentChanges = contentFields.some(
       });
     }
 
+    if (
+      req.body.status !== undefined &&
+      typeof req.body.status !== "string"
+    ) {
+      return res.status(400).json({
+        message: "Invalid story status.",
+      });
+    }
 
+    if (req.body.status === "published") {
+      return res.status(400).json({
+        message: "Published status is managed automatically.",
+      });
+    }
 
     const existingStory = await prisma.story.findUnique({
       where: { id: storyId },
@@ -1252,17 +1248,21 @@ const hasContentChanges = contentFields.some(
       });
     }
 
-    // Only the author can save.
+    // Only the author can edit.
     if (existingStory.authorId !== profileId) {
       return res.status(403).json({
         code: "AUTHOR_EDIT_ONLY",
-        message: "Only the author can edit this work. Please pause editing.",
+        message: "Only the author can edit this work.",
       });
     }
 
-    // Published content is locked.
-    // Visibility-only changes are still permitted.
-    if (isPublishedAndLocked(existingStory, now) && hasContentChanges) {
+    // Published content cannot be edited.
+    // Visibility-only changes remain permitted.
+    if (
+      isPublishedAndLocked(existingStory, now) &&
+      hasEditingChanges
+    ) {
+      // Automatically transition overdue finished stories.
       if (existingStory.status === "finished") {
         await prisma.story.updateMany({
           where: {
@@ -1287,18 +1287,7 @@ const hasContentChanges = contentFields.some(
       });
     }
 
-    if (req.body.status === "published") {
-      return res.status(400).json({
-        message: "Published status is managed automatically.",
-      });
-    }
-
-    if (!hasContentChanges && req.body.isPrivate === undefined) {
-      return res.status(400).json({
-        message: "No changes supplied.",
-      });
-    }
-
+    // Calculate lifecycle changes.
     const lifecycle = getStoryLifecycle(
       existingStory,
       req.body,
@@ -1309,7 +1298,7 @@ const hasContentChanges = contentFields.some(
       ...getStoryLifecycleData(lifecycle, existingStory),
     };
 
-    // Only update supplied content fields.
+    // Apply only explicitly supplied content fields.
     for (const field of [
       "title",
       "data",
@@ -1325,8 +1314,8 @@ const hasContentChanges = contentFields.some(
     const visibilityChanged =
       lifecycle.nextIsPrivate !== existingStory.isPrivate;
 
-    // Atomic counters.
-    if (hasContentChanges) {
+    // Increment counters atomically.
+    if (hasEditingChanges) {
       updateData.version = { increment: 1 };
     }
 
@@ -1334,14 +1323,12 @@ const hasContentChanges = contentFields.some(
       updateData.visibilityVersion = { increment: 1 };
     }
 
-    // Compare both versions so simultaneous requests based
-    // on the same database state cannot both overwrite it.
-
-    // Owner-authoritative update.
-    // The author can overwrite their own unpublished work.
-    // Preserve the status check to avoid writing across
-    // a simultaneous lifecycle transition.
-
+    // Owner-authoritative update:
+    // No version comparison. The author can overwrite
+    // their own unpublished content.
+    //
+    // Keep the status condition to protect against
+    // simultaneous publishing-state transitions.
     const saved = await prisma.story.updateMany({
       where: {
         id: storyId,
@@ -1354,7 +1341,7 @@ const hasContentChanges = contentFields.some(
     if (!saved.count) {
       return res.status(409).json({
         code: "STORY_STATE_CHANGED",
-        message: "The story's publishing state changed. Please reload.",
+        message: "The story's publishing state changed. Please retry.",
       });
     }
 
@@ -1372,7 +1359,7 @@ const hasContentChanges = contentFields.some(
       });
     }
 
-    // Keep Algolia aligned with visibility.
+    // Keep Algolia synchronized with visibility.
     try {
       if (story.isPrivate) {
         await client.deleteObject({
@@ -1392,7 +1379,7 @@ const hasContentChanges = contentFields.some(
       console.error("[story-update] Algolia error:", error);
     }
 
-    // Broadcast only after the database save succeeds.
+    // Broadcast after a successful database update.
     req.app.get("io")
       ?.to(`story:${story.id}`)
       .emit("story:updated", {
@@ -1412,6 +1399,7 @@ const hasContentChanges = contentFields.some(
     });
   }
 });
+
 
 
 
