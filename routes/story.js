@@ -1158,19 +1158,19 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
+    const body = req.body;
+
     if (
-      !req.body ||
-      typeof req.body !== "object" ||
-      Array.isArray(req.body)
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body)
     ) {
       return res.status(400).json({
         message: "Invalid story update.",
       });
     }
 
-    // Fields that constitute an edit.
-    // These are locked after publication.
-    const editingFields = [
+    const contentFields = [
       "title",
       "data",
       "description",
@@ -1180,26 +1180,21 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       "needsFeedback",
     ];
 
-    // Fields that can change independently.
-    const visibilityFields = ["isPrivate"];
-
-    const hasEditingChanges = editingFields.some(
-      (field) => req.body[field] !== undefined
+    const hasContentChanges = contentFields.some(
+      (field) => body[field] !== undefined
     );
 
-    const hasVisibilityChanges = visibilityFields.some(
-      (field) => req.body[field] !== undefined
-    );
+    const hasVisibilityChange = body.isPrivate !== undefined;
 
-    if (!hasEditingChanges && !hasVisibilityChanges) {
+    if (!hasContentChanges && !hasVisibilityChange) {
       return res.status(400).json({
         message: "No changes supplied.",
       });
     }
 
     if (
-      req.body.isPrivate !== undefined &&
-      typeof req.body.isPrivate !== "boolean"
+      hasVisibilityChange &&
+      typeof body.isPrivate !== "boolean"
     ) {
       return res.status(400).json({
         message: "isPrivate must be a boolean.",
@@ -1207,38 +1202,30 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     }
 
     if (
-      req.body.status !== undefined &&
-      typeof req.body.status !== "string"
+      body.status !== undefined &&
+      typeof body.status !== "string"
     ) {
       return res.status(400).json({
         message: "Invalid story status.",
       });
     }
 
-    if (req.body.status === "published") {
+    if (body.status === "published") {
       return res.status(400).json({
         message: "Published status is managed automatically.",
       });
     }
 
+    // Read only the fields needed for ownership and lifecycle.
     const existingStory = await prisma.story.findUnique({
       where: { id: storyId },
       select: {
         id: true,
         authorId: true,
-        title: true,
-        data: true,
-        description: true,
-        commentable: true,
-        type: true,
         status: true,
         isPrivate: true,
         finishedAt: true,
         feedbackRequestedAt: true,
-        lastPublicUpdatedAt: true,
-        publicNotificationSentAt: true,
-        version: true,
-        visibilityVersion: true,
       },
     });
 
@@ -1248,7 +1235,6 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    // Only the author can edit.
     if (existingStory.authorId !== profileId) {
       return res.status(403).json({
         code: "AUTHOR_EDIT_ONLY",
@@ -1256,13 +1242,11 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    // Published content cannot be edited.
-    // Visibility-only changes remain permitted.
+    // Published content remains locked.
     if (
       isPublishedAndLocked(existingStory, now) &&
-      hasEditingChanges
+      hasContentChanges
     ) {
-      // Automatically transition overdue finished stories.
       if (existingStory.status === "finished") {
         await prisma.story.updateMany({
           where: {
@@ -1287,10 +1271,9 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    // Calculate lifecycle changes.
     const lifecycle = getStoryLifecycle(
       existingStory,
-      req.body,
+      body,
       now
     );
 
@@ -1298,7 +1281,7 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       ...getStoryLifecycleData(lifecycle, existingStory),
     };
 
-    // Apply only explicitly supplied content fields.
+    // Only supplied content fields are updated.
     for (const field of [
       "title",
       "data",
@@ -1306,16 +1289,15 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       "commentable",
       "type",
     ]) {
-      if (req.body[field] !== undefined) {
-        updateData[field] = req.body[field];
+      if (body[field] !== undefined) {
+        updateData[field] = body[field];
       }
     }
 
     const visibilityChanged =
       lifecycle.nextIsPrivate !== existingStory.isPrivate;
 
-    // Increment counters atomically.
-    if (hasEditingChanges) {
+    if (hasContentChanges) {
       updateData.version = { increment: 1 };
     }
 
@@ -1323,63 +1305,37 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       updateData.visibilityVersion = { increment: 1 };
     }
 
-    // Owner-authoritative update:
-    // No version comparison. The author can overwrite
-    // their own unpublished content.
-    //
-    // Keep the status condition to protect against
-    // simultaneous publishing-state transitions.
-    const saved = await prisma.story.updateMany({
+    // One database update returns the updated story.
+    // No version comparison or second story lookup.
+    const story = await prisma.story.update({
       where: {
         id: storyId,
-        authorId: profileId,
-        status: existingStory.status,
       },
       data: updateData,
-    });
-
-    if (!saved.count) {
-      return res.status(409).json({
-        code: "STORY_STATE_CHANGED",
-        message: "The story's publishing state changed. Please retry.",
-      });
-    }
-
-    const story = await prisma.story.findUnique({
-      where: { id: storyId },
       include: {
         author: true,
         comments: true,
       },
     });
-
-    if (!story) {
-      return res.status(404).json({
-        message: "Story not found after update.",
-      });
-    }
-
-    // Keep Algolia synchronized with visibility.
-    try {
-      if (story.isPrivate) {
-        await client.deleteObject({
+    // Do not make the response wait for Algolia.
+    const algoliaTask = story.isPrivate
+      ? client.deleteObject({
           indexName: indexNames.story,
           objectID: story.id,
-        });
-      } else {
-        await client.partialUpdateObject({
+        })
+      : client.partialUpdateObject({
           indexName: indexNames.story,
           objectID: story.id,
           attributesToUpdate: {
             title: story.title,
           },
         });
-      }
-    } catch (error) {
-      console.error("[story-update] Algolia error:", error);
-    }
 
-    // Broadcast after a successful database update.
+    void Promise.resolve(algoliaTask).catch((error) => {
+      console.error("[story-update] Algolia error:", error);
+    });
+
+    // Broadcast after the database update.
     req.app.get("io")
       ?.to(`story:${story.id}`)
       .emit("story:updated", {
@@ -1392,13 +1348,274 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     return res.status(200).json({ story });
 
   } catch (error) {
-    console.error("put/:id story", error);
+    // A story deleted between the initial read and update.
+    if (error.code === "P2025") {
+      return res.status(404).json({
+        message: "Story not found.",
+      });
+    }
+
+    console.error("[story-update]", error);
 
     return res.status(500).json({
       message: "Unable to update story.",
     });
   }
 });
+
+// router.put("/:id", ...allMiddlewares, async (req, res) => {
+//   try {
+//     const storyId = req.params.id;
+//     const profileId = req.user?.profiles?.[0]?.id;
+//     const now = new Date();
+
+//     if (!profileId) {
+//       return res.status(401).json({
+//         message: "Authenticated profile required.",
+//       });
+//     }
+
+//     if (
+//       !req.body ||
+//       typeof req.body !== "object" ||
+//       Array.isArray(req.body)
+//     ) {
+//       return res.status(400).json({
+//         message: "Invalid story update.",
+//       });
+//     }
+
+//     // Fields that constitute an edit.
+//     // These are locked after publication.
+//     const editingFields = [
+//       "title",
+//       "data",
+//       "description",
+//       "commentable",
+//       "type",
+//       "status",
+//       "needsFeedback",
+//     ];
+
+//     // Fields that can change independently.
+//     const visibilityFields = ["isPrivate"];
+
+//     const hasEditingChanges = editingFields.some(
+//       (field) => req.body[field] !== undefined
+//     );
+
+//     const hasVisibilityChanges = visibilityFields.some(
+//       (field) => req.body[field] !== undefined
+//     );
+
+//     if (!hasEditingChanges && !hasVisibilityChanges) {
+//       return res.status(400).json({
+//         message: "No changes supplied.",
+//       });
+//     }
+
+//     if (
+//       req.body.isPrivate !== undefined &&
+//       typeof req.body.isPrivate !== "boolean"
+//     ) {
+//       return res.status(400).json({
+//         message: "isPrivate must be a boolean.",
+//       });
+//     }
+
+//     if (
+//       req.body.status !== undefined &&
+//       typeof req.body.status !== "string"
+//     ) {
+//       return res.status(400).json({
+//         message: "Invalid story status.",
+//       });
+//     }
+
+//     if (req.body.status === "published") {
+//       return res.status(400).json({
+//         message: "Published status is managed automatically.",
+//       });
+//     }
+
+//     const existingStory = await prisma.story.findUnique({
+//       where: { id: storyId },
+//       select: {
+//         id: true,
+//         authorId: true,
+//         title: true,
+//         data: true,
+//         description: true,
+//         commentable: true,
+//         type: true,
+//         status: true,
+//         isPrivate: true,
+//         finishedAt: true,
+//         feedbackRequestedAt: true,
+//         lastPublicUpdatedAt: true,
+//         publicNotificationSentAt: true,
+//         version: true,
+//         visibilityVersion: true,
+//       },
+//     });
+
+//     if (!existingStory) {
+//       return res.status(404).json({
+//         message: "Story not found.",
+//       });
+//     }
+
+//     // Only the author can edit.
+//     if (existingStory.authorId !== profileId) {
+//       return res.status(403).json({
+//         code: "AUTHOR_EDIT_ONLY",
+//         message: "Only the author can edit this work.",
+//       });
+//     }
+
+//     // Published content cannot be edited.
+//     // Visibility-only changes remain permitted.
+//     if (
+//       isPublishedAndLocked(existingStory, now) &&
+//       hasEditingChanges
+//     ) {
+//       // Automatically transition overdue finished stories.
+//       if (existingStory.status === "finished") {
+//         await prisma.story.updateMany({
+//           where: {
+//             id: storyId,
+//             authorId: profileId,
+//             status: "finished",
+//             finishedAt: {
+//               lte: new Date(now.getTime() - TWENTY_DAYS),
+//             },
+//           },
+//           data: {
+//             status: "published",
+//             version: { increment: 1 },
+//             updated: now,
+//           },
+//         });
+//       }
+
+//       return res.status(403).json({
+//         code: "STORY_PUBLISHED",
+//         message: "This work has been published and can no longer be edited.",
+//       });
+//     }
+
+//     // Calculate lifecycle changes.
+//     const lifecycle = getStoryLifecycle(
+//       existingStory,
+//       req.body,
+//       now
+//     );
+
+//     const updateData = {
+//       ...getStoryLifecycleData(lifecycle, existingStory),
+//     };
+
+//     // Apply only explicitly supplied content fields.
+//     for (const field of [
+//       "title",
+//       "data",
+//       "description",
+//       "commentable",
+//       "type",
+//     ]) {
+//       if (req.body[field] !== undefined) {
+//         updateData[field] = req.body[field];
+//       }
+//     }
+
+//     const visibilityChanged =
+//       lifecycle.nextIsPrivate !== existingStory.isPrivate;
+
+//     // Increment counters atomically.
+//     if (hasEditingChanges) {
+//       updateData.version = { increment: 1 };
+//     }
+
+//     if (visibilityChanged) {
+//       updateData.visibilityVersion = { increment: 1 };
+//     }
+
+//     // Owner-authoritative update:
+//     // No version comparison. The author can overwrite
+//     // their own unpublished content.
+//     //
+//     // Keep the status condition to protect against
+//     // simultaneous publishing-state transitions.
+//     const saved = await prisma.story.updateMany({
+//       where: {
+//         id: storyId,
+//         authorId: profileId,
+//         status: existingStory.status,
+//       },
+//       data: updateData,
+//     });
+
+//     if (!saved.count) {
+//       return res.status(409).json({
+//         code: "STORY_STATE_CHANGED",
+//         message: "The story's publishing state changed. Please retry.",
+//       });
+//     }
+
+//     const story = await prisma.story.findUnique({
+//       where: { id: storyId },
+//       include: {
+//         author: true,
+//         comments: true,
+//       },
+//     });
+
+//     if (!story) {
+//       return res.status(404).json({
+//         message: "Story not found after update.",
+//       });
+//     }
+
+//     // Keep Algolia synchronized with visibility.
+//     try {
+//       if (story.isPrivate) {
+//         await client.deleteObject({
+//           indexName: indexNames.story,
+//           objectID: story.id,
+//         });
+//       } else {
+//         await client.partialUpdateObject({
+//           indexName: indexNames.story,
+//           objectID: story.id,
+//           attributesToUpdate: {
+//             title: story.title,
+//           },
+//         });
+//       }
+//     } catch (error) {
+//       console.error("[story-update] Algolia error:", error);
+//     }
+
+//     // Broadcast after a successful database update.
+//     req.app.get("io")
+//       ?.to(`story:${story.id}`)
+//       .emit("story:updated", {
+//         storyId: story.id,
+//         updated: story.updated,
+//         version: story.version,
+//         visibilityVersion: story.visibilityVersion,
+//       });
+
+//     return res.status(200).json({ story });
+
+//   } catch (error) {
+//     console.error("put/:id story", error);
+
+//     return res.status(500).json({
+//       message: "Unable to update story.",
+//     });
+//   }
+// });
 
 
 
