@@ -1240,9 +1240,15 @@ const isBetaReader = story.betaReaders.some(
 
 
 router.put("/:id", ...allMiddlewares, async (req, res) => {
+  const startedAt = Date.now();
+  const logTime = (step) => {
+    console.log(`[PUT story ${req.params.id}] ${step}: ${Date.now() - startedAt}ms`);
+  };
+
   try {
     const storyId = req.params.id;
     const profileId = req.user?.profiles?.[0]?.id;
+    const body = req.body;
     const now = new Date();
 
     if (!profileId) {
@@ -1251,12 +1257,7 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    const body = req.body;
-
-    if (
-      !body
-    
-    ) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       return res.status(400).json({
         message: "Invalid story update.",
       });
@@ -1294,20 +1295,23 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     }
 
     if (
-      body.status !== "string"
+      body.status !== undefined &&
+      typeof body.status !== "string"
     ) {
       return res.status(400).json({
         message: "Invalid story status.",
       });
     }
 
-    // if (body.status === "published") {
-    //   return res.status(400).json({
-    //     message: "Published status is managed automatically.",
-    //   });
-    // }
+    if (body.status === "published") {
+      return res.status(400).json({
+        message: "Published status is managed automatically.",
+      });
+    }
 
-    // Read only the fields needed for ownership and lifecycle.
+    logTime("validation complete");
+
+    // Fetch only the fields needed for authorization and lifecycle.
     const existingStory = await prisma.story.findUnique({
       where: { id: storyId },
       select: {
@@ -1319,6 +1323,8 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
         feedbackRequestedAt: true,
       },
     });
+
+    logTime("story lookup complete");
 
     if (!existingStory) {
       return res.status(404).json({
@@ -1339,10 +1345,11 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       hasContentChanges
     ) {
       if (existingStory.status === "finished") {
-        await prisma.story.updateMany({
+        void prisma.story.updateMany({
           where: {
             id: storyId,
             authorId: profileId,
+            status: "finished",
             finishedAt: {
               lte: new Date(now.getTime() - TWENTY_DAYS),
             },
@@ -1352,6 +1359,8 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
             version: { increment: 1 },
             updated: now,
           },
+        }).catch((error) => {
+          console.error("[PUT story] Publish transition error:", error);
         });
       }
 
@@ -1371,7 +1380,7 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       ...getStoryLifecycleData(lifecycle, existingStory),
     };
 
-    // Only supplied content fields are updated.
+    // Only update content fields actually supplied.
     for (const field of [
       "title",
       "data",
@@ -1395,62 +1404,71 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       updateData.visibilityVersion = { increment: 1 };
     }
 
-    // One database update returns the updated story.
-    // No version comparison or second story lookup.
+    logTime("update prepared");
+
+    // One update. No relation loading and no second lookup.
     const story = await prisma.story.update({
-      where: {
-        id: storyId,
-      },
+      where: { id: storyId },
       data: updateData,
-      include: {
-        author: true,
-        comments: true,
-      },
     });
 
-    // Do not make the response wait for Algolia.
-    const algoliaTask = story.isPrivate
-      ? client.deleteObject({
-          indexName: indexNames.story,
-          objectID: story.id,
-        })
-      : client.partialUpdateObject({
+    logTime("database update complete");
+
+    // Respond to the client without waiting for external services.
+    res.status(200).json({ story });
+
+    logTime("response sent");
+
+    // Background Algolia update.
+    void Promise.resolve()
+      .then(() => {
+        if (story.isPrivate) {
+          return client.deleteObject({
+            indexName: indexNames.story,
+            objectID: story.id,
+          });
+        }
+
+        return client.partialUpdateObject({
           indexName: indexNames.story,
           objectID: story.id,
           attributesToUpdate: {
             title: story.title,
           },
         });
-
-    void Promise.resolve(algoliaTask).catch((error) => {
-      console.error("[story-update] Algolia error:", error);
-    });
-
-    // Broadcast after the database update.
-    req.app.get("io")
-      ?.to(`story:${story.id}`)
-      .emit("story:updated", {
-        storyId: story.id,
-        updated: story.updated,
-        version: story.version,
-        visibilityVersion: story.visibilityVersion,
+      })
+      .catch((error) => {
+        console.error("[PUT story] Algolia error:", error);
       });
 
-    return res.status(200).json({ story });
+    // Background socket notification.
+    try {
+      req.app.get("io")
+        ?.to(`story:${story.id}`)
+        .emit("story:updated", {
+          storyId: story.id,
+          updated: story.updated,
+          version: story.version,
+          visibilityVersion: story.visibilityVersion,
+        });
+    } catch (error) {
+      console.error("[PUT story] Socket error:", error);
+    }
 
   } catch (error) {
-    // A story deleted between the initial read and update.
+    console.error("[PUT story] Error:", error);
+
     if (error.code === "P2025") {
       return res.status(404).json({
         message: "Story not found.",
       });
     }
 
-    console.error("[story-update]", error);
-
-    return res.status(500).json({
-      message: "Unable to update story.",
-    });
+    if (!res.headersSent) {
+      return res.status(500).json({
+        message: "Unable to update story.",
+      });
+    }
   }
 });
 
