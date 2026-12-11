@@ -1257,51 +1257,12 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return res.status(400).json({
-        message: "Invalid story update.",
-      });
-    }
 
-    const contentFields = [
-      "title",
-      "data",
-      "description",
-      "commentable",
-      "type",
-      "status",
-      "needsFeedback",
-    ];
 
-    const hasContentChanges = contentFields.some(
-      (field) => body[field] !== undefined
-    );
+  
 
-    const hasVisibilityChange = body.isPrivate !== undefined;
 
-    if (!hasContentChanges && !hasVisibilityChange) {
-      return res.status(400).json({
-        message: "No changes supplied.",
-      });
-    }
 
-    if (
-      hasVisibilityChange &&
-      typeof body.isPrivate !== "boolean"
-    ) {
-      return res.status(400).json({
-        message: "isPrivate must be a boolean.",
-      });
-    }
-
-    if (
-      body.status !== undefined &&
-      typeof body.status !== "string"
-    ) {
-      return res.status(400).json({
-        message: "Invalid story status.",
-      });
-    }
 
     if (body.status === "published") {
       return res.status(400).json({
@@ -1326,11 +1287,7 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
 
     logTime("story lookup complete");
 
-    if (!existingStory) {
-      return res.status(404).json({
-        message: "Story not found.",
-      });
-    }
+
 
     if (existingStory.authorId !== profileId) {
       return res.status(403).json({
@@ -1341,8 +1298,7 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
 
     // Published content remains locked.
     if (
-      isPublishedAndLocked(existingStory, now) &&
-      hasContentChanges
+      isPublishedAndLocked(existingStory, now)
     ) {
       if (existingStory.status === "finished") {
         void prisma.story.updateMany({
@@ -1381,28 +1337,9 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     };
 
     // Only update content fields actually supplied.
-    for (const field of [
-      "title",
-      "data",
-      "description",
-      "commentable",
-      "type",
-    ]) {
-      if (body[field] !== undefined) {
-        updateData[field] = body[field];
-      }
-    }
 
-    const visibilityChanged =
-      lifecycle.nextIsPrivate !== existingStory.isPrivate;
 
-    if (hasContentChanges) {
-      updateData.version = { increment: 1 };
-    }
-
-    if (visibilityChanged) {
-      updateData.visibilityVersion = { increment: 1 };
-    }
+   
 
     logTime("update prepared");
 
