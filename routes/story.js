@@ -1379,18 +1379,18 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
 
     // Background socket notification.
-    try {
-      req.app.get("io")
-        ?.to(`story:${story.id}`)
-        .emit("story:updated", {
-          storyId: story.id,
-          updated: story.updated,
-          version: story.version,
-          visibilityVersion: story.visibilityVersion,
-        });
-    } catch (error) {
-      console.error("[PUT story] Socket error:", error);
-    }
+    // try {
+    //   req.app.get("io")
+    //     ?.to(`story:${story.id}`)
+    //     .emit("story:updated", {
+    //       storyId: story.id,
+    //       updated: story.updated,
+    //       version: story.version,
+    //       visibilityVersion: story.visibilityVersion,
+    //     });
+    // } catch (error) {
+    //   console.error("[PUT story] Socket error:", error);
+    // }
 
   } catch (error) {
     console.error("[PUT story] Error:", error);
