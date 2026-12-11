@@ -1166,30 +1166,45 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
         message: "Invalid story update.",
       });
     }
-
- const contentFields = [
-  "id",
+const contentFields = [
   "title",
   "data",
   "description",
-  "isPrivate",
-  "version",
-  "visibilityVersion",
-  "authorId",
   "commentable",
+  "isPrivate",
   "status",
-  "lastPublicUpdatedAt",
-  "publicNotificationSentAt",
-  "publicNotificationClaimedAt",
-  "finishedAt",
-  "priority",
-  "googleCalendarId",
-  "feedbackRequestedAt",
-  "type",
   "needsFeedback",
-  "page",
-  "approvalScore",
+  "commentable",
+  "type",
+
 ];
+
+const hasContentChanges = contentFields.some(
+  (field) => req.body[field] !== undefined
+);
+//  const contentFields = [
+//   "id",
+//   "title",
+//   "data",
+//   "description",
+//   "isPrivate",
+//   "version",
+//   "visibilityVersion",
+//   "authorId",
+//   "commentable",
+//   "status",
+//   "lastPublicUpdatedAt",
+//   "publicNotificationSentAt",
+//   "publicNotificationClaimedAt",
+//   "finishedAt",
+//   "priority",
+//   "googleCalendarId",
+//   "feedbackRequestedAt",
+//   "type",
+//   "needsFeedback",
+//   "page",
+
+// ];
 
     const allowedFields =contentFields
 
@@ -1208,9 +1223,7 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    const hasContentChanges = contentFields.some(
-      (field) => req.body[field] !== undefined
-    );
+
 
     const existingStory = await prisma.story.findUnique({
       where: { id: storyId },
@@ -1323,20 +1336,25 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
 
     // Compare both versions so simultaneous requests based
     // on the same database state cannot both overwrite it.
+
+    // Owner-authoritative update.
+    // The author can overwrite their own unpublished work.
+    // Preserve the status check to avoid writing across
+    // a simultaneous lifecycle transition.
+
     const saved = await prisma.story.updateMany({
       where: {
         id: storyId,
         authorId: profileId,
-        version: existingStory.version ?? 0,
-        visibilityVersion: existingStory.visibilityVersion ?? 0,
+        status: existingStory.status,
       },
       data: updateData,
     });
 
     if (!saved.count) {
       return res.status(409).json({
-        code: "STORY_CHANGED",
-        message: "This work changed before your update could be saved. Please reload and try again.",
+        code: "STORY_STATE_CHANGED",
+        message: "The story's publishing state changed. Please reload.",
       });
     }
 
