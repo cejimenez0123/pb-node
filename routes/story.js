@@ -1249,6 +1249,19 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     const storyId = req.params.id;
     const profileId = req.user?.profiles?.[0]?.id;
     const body = req.body;
+    const  { 
+            id,
+            page,
+            data,
+            isPrivate,
+            description,
+            approvalScore,
+            title,
+            status,
+            needsFeedback,
+            commentable,
+            type
+           }=body
     const now = new Date();
 
     if (!profileId) {
@@ -1326,19 +1339,6 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       });
     }
 
-    const lifecycle = getStoryLifecycle(
-      existingStory,
-      body,
-      now
-    );
-
-    const updateData = {
-      ...getStoryLifecycleData(lifecycle, existingStory),
-    };
-
-    // Only update content fields actually supplied.
-
-
    
 
     logTime("update prepared");
@@ -1346,18 +1346,22 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     // One update. No relation loading and no second lookup.
     const story = await prisma.story.update({
       where: { id: storyId },
-      data: updateData,
+      data:{
+        data:data,
+        isPrivate:isPrivate,
+        type:type,
+        title:title,
+        commentable:commentable,
+        status:status,
+        description:description,
+        feedbackRequestedAt: new Date()
+        
+      }
+      
     });
 
     logTime("database update complete");
-
-    // Respond to the client without waiting for external services.
-    res.status(200).json({ story });
-
-    logTime("response sent");
-
-    // Background Algolia update.
-    void Promise.resolve()
+ void Promise.resolve()
       .then(() => {
         if (story.isPrivate) {
           return client.deleteObject({
@@ -1377,6 +1381,13 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
       .catch((error) => {
         console.error("[PUT story] Algolia error:", error);
       });
+    // Respond to the client without waiting for external services.
+    res.status(200).json({ story });
+
+    logTime("response sent");
+
+    // Background Algolia update.
+   
 
     // Background socket notification.
     // try {
