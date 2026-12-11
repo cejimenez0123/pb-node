@@ -154,6 +154,99 @@ module.exports = function ({authMiddleware}){
     const allMiddlewares = [authMiddleware];
      const withBlocks = [authMiddleware, attachBlockedProfiles];
      const withOptionalBlocks = [optionalAuth, attachBlockedProfiles];
+     function getStoryLifecycle(existingStory, body, now = new Date()) {
+  const isEditing = [
+    "title",
+    "data",
+    "description",
+    "commentable",
+    "type",
+    "status",
+    "needsFeedback",
+  ].some((key) => body[key] !== undefined);
+
+  const nextStatus =
+    body.status ??
+    (body.needsFeedback !== undefined
+      ? body.needsFeedback
+        ? "workshop"
+        : "fragment"
+      : existingStory.status);
+
+  // Editing public content automatically makes it private.
+  // Visibility-only changes remain independent.
+  const nextIsPrivate = isEditing
+    ? (existingStory.isPrivate ? (body.isPrivate ?? true) : true)
+    : (body.isPrivate ?? existingStory.isPrivate);
+
+  const becamePublic =
+    existingStory.isPrivate && !nextIsPrivate;
+
+  const enteredFinished =
+    nextStatus === "finished" &&
+    existingStory.status !== "finished";
+
+  const leftFinished =
+    nextStatus !== "finished" &&
+    existingStory.status === "finished";
+
+  return {
+    nextStatus,
+    nextIsPrivate,
+    becamePublic,
+    enteredFinished,
+    leftFinished,
+    isEditing,
+    now,
+  };
+}
+
+function getStoryLifecycleData(lifecycle, existingStory) {
+  const {
+    nextStatus,
+    nextIsPrivate,
+    becamePublic,
+    enteredFinished,
+    leftFinished,
+    now,
+  } = lifecycle;
+
+  return {
+    status: nextStatus,
+    isPrivate: nextIsPrivate,
+
+    ...(becamePublic && {
+      lastPublicUpdatedAt: now,
+    }),
+
+    ...(enteredFinished && {
+      finishedAt: now,
+    }),
+
+    ...(leftFinished && {
+      finishedAt: null,
+    }),
+
+    feedbackRequestedAt:
+      nextStatus === "workshop"
+        ? existingStory.feedbackRequestedAt ?? now
+        : null,
+
+    updated: now,
+  };
+}
+
+function isPublishedAndLocked(story, now = new Date()) {
+  if (story.status === "published") return true;
+
+  return (
+    story.status === "finished" &&
+    story.finishedAt &&
+    now >= new Date(
+      story.finishedAt.getTime() + TWENTY_DAYS
+    )
+  );
+}
      router.get("/", withOptionalBlocks, async (req, res) => {
   try {
     const skip = Math.max(0, parseInt(req.query.skip, 10) || 0);
@@ -1161,9 +1254,8 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     const body = req.body;
 
     if (
-      !body ||
-      typeof body !== "object" ||
-      Array.isArray(body)
+      !body
+    
     ) {
       return res.status(400).json({
         message: "Invalid story update.",
@@ -1202,19 +1294,18 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
     }
 
     if (
-      body.status !== undefined &&
-      typeof body.status !== "string"
+      body.status !== "string"
     ) {
       return res.status(400).json({
         message: "Invalid story status.",
       });
     }
 
-    if (body.status === "published") {
-      return res.status(400).json({
-        message: "Published status is managed automatically.",
-      });
-    }
+    // if (body.status === "published") {
+    //   return res.status(400).json({
+    //     message: "Published status is managed automatically.",
+    //   });
+    // }
 
     // Read only the fields needed for ownership and lifecycle.
     const existingStory = await prisma.story.findUnique({
@@ -1252,7 +1343,6 @@ router.put("/:id", ...allMiddlewares, async (req, res) => {
           where: {
             id: storyId,
             authorId: profileId,
-            status: "finished",
             finishedAt: {
               lte: new Date(now.getTime() - TWENTY_DAYS),
             },
@@ -1874,96 +1964,4 @@ const getProfileCollections = async ({
 const THREE_HOURS = 3 * 60 * 60 * 1000;
 const TWENTY_DAYS = 20 * 24 * 60 * 60 * 1000;
 
-function getStoryLifecycle(existingStory, body, now = new Date()) {
-  const isEditing = [
-    "title",
-    "data",
-    "description",
-    "commentable",
-    "type",
-    "status",
-    "needsFeedback",
-  ].some((key) => body[key] !== undefined);
 
-  const nextStatus =
-    body.status ??
-    (body.needsFeedback !== undefined
-      ? body.needsFeedback
-        ? "workshop"
-        : "fragment"
-      : existingStory.status);
-
-  // Editing public content automatically makes it private.
-  // Visibility-only changes remain independent.
-  const nextIsPrivate = isEditing
-    ? (existingStory.isPrivate ? (body.isPrivate ?? true) : true)
-    : (body.isPrivate ?? existingStory.isPrivate);
-
-  const becamePublic =
-    existingStory.isPrivate && !nextIsPrivate;
-
-  const enteredFinished =
-    nextStatus === "finished" &&
-    existingStory.status !== "finished";
-
-  const leftFinished =
-    nextStatus !== "finished" &&
-    existingStory.status === "finished";
-
-  return {
-    nextStatus,
-    nextIsPrivate,
-    becamePublic,
-    enteredFinished,
-    leftFinished,
-    isEditing,
-    now,
-  };
-}
-
-function getStoryLifecycleData(lifecycle, existingStory) {
-  const {
-    nextStatus,
-    nextIsPrivate,
-    becamePublic,
-    enteredFinished,
-    leftFinished,
-    now,
-  } = lifecycle;
-
-  return {
-    status: nextStatus,
-    isPrivate: nextIsPrivate,
-
-    ...(becamePublic && {
-      lastPublicUpdatedAt: now,
-    }),
-
-    ...(enteredFinished && {
-      finishedAt: now,
-    }),
-
-    ...(leftFinished && {
-      finishedAt: null,
-    }),
-
-    feedbackRequestedAt:
-      nextStatus === "workshop"
-        ? existingStory.feedbackRequestedAt ?? now
-        : null,
-
-    updated: now,
-  };
-}
-
-function isPublishedAndLocked(story, now = new Date()) {
-  if (story.status === "published") return true;
-
-  return (
-    story.status === "finished" &&
-    story.finishedAt &&
-    now >= new Date(
-      story.finishedAt.getTime() + TWENTY_DAYS
-    )
-  );
-}
