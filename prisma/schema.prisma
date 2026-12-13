@@ -403,7 +403,7 @@ model DeviceToken {
   profile   Profile? @relation(fields: [profileId], references: [id])
 
   token    String   @unique
-  platform Platform @default(ios)
+  platform Platform? @default(ios)
 
   // The original registration time determines the reminder slot.
   createdAt DateTime @default(now())

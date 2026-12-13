@@ -26,6 +26,7 @@ const profileSetUpTemplate = require('../html/profileSetUpTemplate');
 const deleteProfile = require('../utils/deleteProfile');
 const { requestAccountDeletion, cancelAccountDeletion } = require('./requestAccountDeletion');
 const { isReservedUsername, normalizeUsername } = require('../utils/normalizeUsername');
+
 // const isReservedUsername = require('../utils/normalizeUsername');
 // const deleteProfile = require('../utils/deleteProfile');
 
@@ -430,12 +431,10 @@ router.post("/apply", async (req, res) => {
      * Only claim an unassociated device or a device
      * already associated with this same user.
      */
-    console.log("[SESSION PUSH] Received:", {
-  hasDeviceToken: Boolean(deviceToken),
-  platform,
-});
+ 
+// });
 
-if (cleanDeviceToken && cleanPlatform) {
+if (cleanDeviceToken && false) {
   try {
     const device = await prisma.deviceToken.upsert({
       where: {
@@ -448,7 +447,7 @@ if (cleanDeviceToken && cleanPlatform) {
         profileId: profile.id,
       },
       update: {
-        platform: cleanPlatform,
+        platform: cleanPlatform, 
         userId: freshUser.id,
         profileId: profile.id,
       },
@@ -466,39 +465,7 @@ if (cleanDeviceToken && cleanPlatform) {
 } else {
   console.log("[SESSION PUSH] Skipped: token or platform missing");
 }
-    // if (cleanDeviceToken) {
-    //   try {
-    //     const association = await prisma.deviceToken.updateMany({
-    //       where: {
-    //         token: cleanDeviceToken,
-    //         OR: [
-    //           {
-    //             userId: null,
-    //           },
-    //           {
-    //             userId: user.id,
-    //           },
-    //         ],
-    //       },
-    //       data: {
-    //         userId: user.id,
-    //       },
-    //     });
-
-    //     if (association.count === 0) {
-    //       console.warn(
-    //         "APPLICATION_DEVICE_ASSOCIATION_SKIPPED:",
-    //         "Device token was not found or is associated with another user."
-    //       );
-    //     }
-    //   } catch (associationError) {
-    //     console.error(
-    //       "APPLICATION_DEVICE_ASSOCIATION_ERROR:",
-    //       associationError
-    //     );
-    //   }
-    // }
-
+ 
     /*
      * Review / approval link.
      */
