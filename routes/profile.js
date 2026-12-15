@@ -337,20 +337,66 @@ function getCleanDeviceToken(token) {
   return token.trim();
 }
 
-async function associateDeviceToken(token, userId, profileId = null) {
-  return prisma.deviceToken.updateMany({
-    where: {
-      token,
-      OR: [
-        { userId: null },
-        { userId },
-      ],
-    },
-    data: {
+async function associateDeviceToken({
+  token,
+  platform,
+  userId,
+  profileId = null,
+}) {
+  const cleanToken =
+    typeof token === "string" ? token.trim() : "";
+
+  if (!cleanToken || !userId) {
+    return { associated: false, reason: "Missing token or user." };
+  }
+
+  try {
+    const cleanPlatform =
+      ["ios", "android"].includes(platform) ? platform : null;
+
+    const existing = await prisma.deviceToken.findUnique({
+      where: { token: cleanToken },
+    });
+
+    const data = {
       userId,
       ...(profileId ? { profileId } : {}),
-    },
-  });
+      ...(cleanPlatform ? { platform: cleanPlatform } : {}),
+    };
+
+    if (!existing) {
+      await prisma.deviceToken.create({
+        data: {
+          token: cleanToken,
+          ...data,
+        },
+      });
+
+      return { associated: true };
+    }
+
+    // Do not take a device token away from another user.
+    if (existing.userId && existing.userId !== userId) {
+      console.warn("[PUSH] Token belongs to another user.");
+      return { associated: false, reason: "Token already claimed." };
+    }
+
+    await prisma.deviceToken.updateMany({
+      where: {
+        token: cleanToken,
+        OR: [
+          { userId: null },
+          { userId },
+        ],
+      },
+      data,
+    });
+
+    return { associated: true };
+  } catch (error) {
+    console.error("[PUSH] Device association failed:", error);
+    return { associated: false, reason: "Association failed." };
+  }
 }
 // =====================================================
 // REGISTER DEVICE TOKEN

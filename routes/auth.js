@@ -26,6 +26,7 @@ const profileSetUpTemplate = require('../html/profileSetUpTemplate');
 const deleteProfile = require('../utils/deleteProfile');
 const { requestAccountDeletion, cancelAccountDeletion } = require('./requestAccountDeletion');
 const { isReservedUsername, normalizeUsername } = require('../utils/normalizeUsername');
+const associateDeviceToken = require('../utils/assoicateDeviceToken');
 
 // const isReservedUsername = require('../utils/normalizeUsername');
 // const deleteProfile = require('../utils/deleteProfile');
@@ -240,310 +241,6 @@ console.log(req.user)
   }
 });
 
-router.post("/apply", async (req, res) => {
-  const body = req.body || {};
-
-  const {
-    email,
-    igHandle,
-    fullName,
-
-    /* Current application fields */
-    writingNow,
-    writingBarriers,
-    writingBarriersOther,
-
-    sharingReasons,
-    sharingReasonsOther,
-
-    sharingWays,
-    sharingWaysOther,
-
-    sharingOutcomes,
-    sharingOutcomesOther,
-
-    sharingStory,
-    plumbumHope,
-    howFindOut,
-
-    /* Legacy fields */
-    whyApply,
-    communityNeeds,
-    writingOutcome,
-    events,
-    selectedEvents,
-    otherEvent,
-    eventPain,
-
-    /* Native device token */
-    deviceToken,
-  } = body;
-
-  let user = null;
-
-  try {
-    const cleanEmail =
-      email &&
-      typeof email === "string" &&
-      email.trim()
-        ? email.trim().toLowerCase()
-        : null;
-
-    const cleanDeviceToken =
-      typeof deviceToken === "string" && deviceToken.trim()
-        ? deviceToken.trim()
-        : null;
-
-    /*
-     * Create the applicant.
-     *
-     * New users begin as:
-     * status = PENDING
-     * applicationStatus = PENDING
-     */
-    user = await prisma.user.create({
-      data: {
-        email: cleanEmail,
-        preferredName: fullName,
-        applicationStatus: "PENDING",
-      },
-    });
-
-    /*
-     * Pass the complete application payload to the email
-     * template. The template handles normalization,
-     * rendering, and legacy compatibility.
-     */
-    const applicationBody = {
-      /* Current */
-      email: cleanEmail,
-      igHandle,
-      fullName,
-
-      writingNow,
-      writingBarriers,
-      writingBarriersOther,
-
-      sharingReasons,
-      sharingReasonsOther,
-
-      sharingWays,
-      sharingWaysOther,
-
-      sharingOutcomes,
-      sharingOutcomesOther,
-
-      sharingStory,
-      plumbumHope,
-      howFindOut,
-
-      /* Legacy */
-      whyApply,
-      communityNeeds,
-      writingOutcome,
-      events,
-      selectedEvents,
-      otherEvent,
-      eventPain,
-    };
-
-    const mailOptions = applyTemplate(
-      user,
-      applicationBody
-    );
-
-    const confirmationTemplate =
-      applicationConfirmationTemplate(user);
-
-    /*
-     * Send applicant confirmation.
-     */
-    const confirmRes = await resend.emails.send(
-      confirmationTemplate
-    );
-
-    if (confirmRes?.error) {
-      console.error(
-        "CONFIRM EMAIL ERROR:",
-        confirmRes.error
-      );
-
-      await prisma.user.update({
-        where: {
-          id: user.id,
-        },
-        data: {
-          applicationStatus: "EMAIL_FAILED",
-        },
-      });
-
-      throw new Error(
-        "Unable to send application confirmation email."
-      );
-    }
-
-    /*
-     * Send application to Plumbum.
-     */
-    const applyRes = await resend.emails.send(mailOptions);
-
-    if (applyRes?.error) {
-      console.error(
-        "APPLY EMAIL ERROR:",
-        applyRes.error
-      );
-
-      await prisma.user.update({
-        where: {
-          id: user.id,
-        },
-        data: {
-          applicationStatus: "EMAIL_FAILED",
-        },
-      });
-
-      throw new Error(
-        "Unable to send application notification email."
-      );
-    }
-
-    /*
-     * Both emails succeeded.
-     *
-     * The application is now officially submitted.
-     */
-    user = await prisma.user.update({
-      where: {
-        id: user.id,
-      },
-      data: {
-        applicationStatus: "SUBMITTED",
-      },
-    });
-
-    /*
-     * Associate the native device with this applicant.
-     *
-     * This is deliberately separate from application
-     * submission. If association fails, the application
-     * must still succeed.
-     *
-     * Only claim an unassociated device or a device
-     * already associated with this same user.
-     */
- 
-// });
-
-if (cleanDeviceToken && false) {
-  try {
-    const device = await prisma.deviceToken.upsert({
-      where: {
-        token: cleanDeviceToken,
-      },
-      create: {
-        token: cleanDeviceToken,
-        platform: cleanPlatform,
-        userId: freshUser.id,
-        profileId: profile.id,
-      },
-      update: {
-        platform: cleanPlatform, 
-        userId: freshUser.id,
-        profileId: profile.id,
-      },
-    });
-
-    console.log("[SESSION PUSH] Associated:", {
-      deviceId: device.id,
-      userId: device.userId,
-      profileId: device.profileId,
-      platform: device.platform,
-    });
-  } catch (error) {
-    console.error("[SESSION PUSH] Association failed:", error);
-  }
-} else {
-  console.log("[SESSION PUSH] Skipped: token or platform missing");
-}
- 
-    /*
-     * Review / approval link.
-     */
-    const params = new URLSearchParams({
-      applicantId: user.id,
-      action: "approve",
-      email: user.email || "",
-    });
-
-    const path =
-      `/auth/review?${params.toString()}`;
-
-    return res.status(201).json({
-      path,
-      user,
-      message: "Applied Successfully!",
-    });
-  } catch (error) {
-    console.error("APPLICATION ERROR:", error);
-
-    /*
-     * If this request created a user and something failed,
-     * remove that incomplete application.
-     */
-    if (user?.id) {
-      try {
-        await prisma.user.delete({
-          where: {
-            id: user.id,
-          },
-        });
-
-        console.log(
-          `Deleted incomplete application user: ${user.id}`
-        );
-      } catch (deleteError) {
-        console.error(
-          "FAILED TO DELETE INCOMPLETE USER:",
-          deleteError
-        );
-      }
-    }
-
-    /*
-     * Prisma unique constraint.
-     */
-    if (
-      error?.code === "P2002" &&
-      error?.meta?.target === "User_email_key"
-    ) {
-      return res.status(409).json({
-        code: "APPLICATION_ALREADY_EXISTS",
-        message:
-          "We already have an application from this email.",
-      });
-    }
-
-    /*
-     * Prisma record-not-found.
-     */
-    if (error?.code === "P2025") {
-      return res.status(404).json({
-        code: "APPLICATION_NOT_FOUND",
-        message:
-          "We couldn't complete your application. Please try again.",
-      });
-    }
-
-    /*
-     * Anything else.
-     */
-    return res.status(500).json({
-      code: "APPLICATION_ERROR",
-      message:
-        "We couldn't submit your application right now. Please try again.",
-    });
-  }
-});
 
 
 router.post("/reset-password",async(req,res)=>{
@@ -1068,293 +765,1108 @@ return res.json({
   });
  }
 });
+// router.post("/apply", async (req, res) => {
+//   const body = req.body || {};
 
+//   const {
+//     email,
+//     igHandle,
+//     fullName,
+
+//     /* Current application fields */
+//     writingNow,
+//     writingBarriers,
+//     writingBarriersOther,
+
+//     sharingReasons,
+//     sharingReasonsOther,
+
+//     sharingWays,
+//     sharingWaysOther,
+
+//     sharingOutcomes,
+//     sharingOutcomesOther,
+
+//     sharingStory,
+//     plumbumHope,
+//     howFindOut,
+
+//     /* Legacy fields */
+//     whyApply,
+//     communityNeeds,
+//     writingOutcome,
+//     events,
+//     selectedEvents,
+//     otherEvent,
+//     eventPain,
+
+//     /* Native device token */
+//     deviceToken,
+//   } = body;
+
+//   let user = null;
+
+//   try {
+//     const cleanEmail =
+//       email &&
+//       typeof email === "string" &&
+//       email.trim()
+//         ? email.trim().toLowerCase()
+//         : null;
+
+//     const cleanDeviceToken =
+//       typeof deviceToken === "string" && deviceToken.trim()
+//         ? deviceToken.trim()
+//         : null;
+
+//     /*
+//      * Create the applicant.
+//      *
+//      * New users begin as:
+//      * status = PENDING
+//      * applicationStatus = PENDING
+//      */
+//     user = await prisma.user.create({
+//       data: {
+//         email: cleanEmail,
+//         preferredName: fullName,
+//         applicationStatus: "PENDING",
+//       },
+//     });
+
+//     /*
+//      * Pass the complete application payload to the email
+//      * template. The template handles normalization,
+//      * rendering, and legacy compatibility.
+//      */
+//     const applicationBody = {
+//       /* Current */
+//       email: cleanEmail,
+//       igHandle,
+//       fullName,
+
+//       writingNow,
+//       writingBarriers,
+//       writingBarriersOther,
+
+//       sharingReasons,
+//       sharingReasonsOther,
+
+//       sharingWays,
+//       sharingWaysOther,
+
+//       sharingOutcomes,
+//       sharingOutcomesOther,
+
+//       sharingStory,
+//       plumbumHope,
+//       howFindOut,
+
+//       /* Legacy */
+//       whyApply,
+//       communityNeeds,
+//       writingOutcome,
+//       events,
+//       selectedEvents,
+//       otherEvent,
+//       eventPain,
+//     };
+
+//     const mailOptions = applyTemplate(
+//       user,
+//       applicationBody
+//     );
+
+//     const confirmationTemplate =
+//       applicationConfirmationTemplate(user);
+
+//     /*
+//      * Send applicant confirmation.
+//      */
+//     const confirmRes = await resend.emails.send(
+//       confirmationTemplate
+//     );
+
+//     if (confirmRes?.error) {
+//       console.error(
+//         "CONFIRM EMAIL ERROR:",
+//         confirmRes.error
+//       );
+
+//       await prisma.user.update({
+//         where: {
+//           id: user.id,
+//         },
+//         data: {
+//           applicationStatus: "EMAIL_FAILED",
+//         },
+//       });
+
+//       throw new Error(
+//         "Unable to send application confirmation email."
+//       );
+//     }
+
+//     /*
+//      * Send application to Plumbum.
+//      */
+//     const applyRes = await resend.emails.send(mailOptions);
+
+//     if (applyRes?.error) {
+//       console.error(
+//         "APPLY EMAIL ERROR:",
+//         applyRes.error
+//       );
+
+//       await prisma.user.update({
+//         where: {
+//           id: user.id,
+//         },
+//         data: {
+//           applicationStatus: "EMAIL_FAILED",
+//         },
+//       });
+
+//       throw new Error(
+//         "Unable to send application notification email."
+//       );
+//     }
+
+//     /*
+//      * Both emails succeeded.
+//      *
+//      * The application is now officially submitted.
+//      */
+//     user = await prisma.user.update({
+//       where: {
+//         id: user.id,
+//       },
+//       data: {
+//         applicationStatus: "SUBMITTED",
+//       },
+//     });
+
+//     /*
+//      * Associate the native device with this applicant.
+//      *
+//      * This is deliberately separate from application
+//      * submission. If association fails, the application
+//      * must still succeed.
+//      *
+//      * Only claim an unassociated device or a device
+//      * already associated with this same user.
+//      */
+ 
+
+// if (cleanDeviceToken ) {
+//   try {
+//     const device = await prisma.deviceToken.upsert({
+//       where: {
+//         token: cleanDeviceToken,
+//       },
+//       create: {
+//         token: cleanDeviceToken,
+//         platform: cleanPlatform,
+//         userId: freshUser.id,
+//         profileId: profile.id,
+//       },
+//       update: {
+//         platform: cleanPlatform, 
+//         userId: freshUser.id,
+//         profileId: profile.id,
+//       },
+//     });
+
+//     console.log("[SESSION PUSH] Associated:", {
+//       deviceId: device.id,
+//       userId: device.userId,
+//       profileId: device.profileId,
+//       platform: device.platform,
+//     });
+//   } catch (error) {
+//     console.error("[SESSION PUSH] Association failed:", error);
+//   }
+// } else {
+//   console.log("[SESSION PUSH] Skipped: token or platform missing");
+// }
+ 
+//     /*
+//      * Review / approval link.
+//      */
+//     const params = new URLSearchParams({
+//       applicantId: user.id,
+//       action: "approve",
+//       email: user.email || "",
+//     });
+
+//     const path =
+//       `/auth/review?${params.toString()}`;
+
+//     return res.status(201).json({
+//       path,
+//       user,
+//       message: "Applied Successfully!",
+//     });
+//   } catch (error) {
+//     console.error("APPLICATION ERROR:", error);
+
+//     /*
+//      * If this request created a user and something failed,
+//      * remove that incomplete application.
+//      */
+//     if (user?.id) {
+//       try {
+//         await prisma.user.delete({
+//           where: {
+//             id: user.id,
+//           },
+//         });
+
+//         console.log(
+//           `Deleted incomplete application user: ${user.id}`
+//         );
+//       } catch (deleteError) {
+//         console.error(
+//           "FAILED TO DELETE INCOMPLETE USER:",
+//           deleteError
+//         );
+//       }
+//     }
+
+//     /*
+//      * Prisma unique constraint.
+//      */
+//     if (
+//       error?.code === "P2002" &&
+//       error?.meta?.target === "User_email_key"
+//     ) {
+//       return res.status(409).json({
+//         code: "APPLICATION_ALREADY_EXISTS",
+//         message:
+//           "We already have an application from this email.",
+//       });
+//     }
+
+//     /*
+//      * Prisma record-not-found.
+//      */
+//     if (error?.code === "P2025") {
+//       return res.status(404).json({
+//         code: "APPLICATION_NOT_FOUND",
+//         message:
+//           "We couldn't complete your application. Please try again.",
+//       });
+//     }
+
+//     /*
+//      * Anything else.
+//      */
+//     return res.status(500).json({
+//       code: "APPLICATION_ERROR",
+//       message:
+//         "We couldn't submit your application right now. Please try again.",
+//     });
+//   }
+// });
+router.post("/apply", async (req, res) => {
+  const body = req.body || {};
+
+  const {
+    email,
+    igHandle,
+    fullName,
+
+    // Current application fields
+    writingNow,
+    writingBarriers,
+    writingBarriersOther,
+
+    sharingReasons,
+    sharingReasonsOther,
+
+    sharingWays,
+    sharingWaysOther,
+
+    sharingOutcomes,
+    sharingOutcomesOther,
+
+    sharingStory,
+    plumbumHope,
+    howFindOut,
+
+    // Legacy fields
+    whyApply,
+    communityNeeds,
+    writingOutcome,
+    events,
+    selectedEvents,
+    otherEvent,
+    eventPain,
+
+    // Optional native push fields
+    deviceToken,
+    platform,
+  } = body;
+
+  let user = null;
+
+  try {
+    const cleanEmail =
+      typeof email === "string" && email.trim()
+        ? email.trim().toLowerCase()
+        : null;
+
+    // 1. Create the applicant first.
+    user = await prisma.user.create({
+      data: {
+        email: cleanEmail,
+        preferredName: fullName,
+        applicationStatus: "PENDING",
+      },
+    });
+
+    // 2. Build the existing application email payload.
+    const applicationBody = {
+      email: cleanEmail,
+      igHandle,
+      fullName,
+
+      writingNow,
+      writingBarriers,
+      writingBarriersOther,
+
+      sharingReasons,
+      sharingReasonsOther,
+
+      sharingWays,
+      sharingWaysOther,
+
+      sharingOutcomes,
+      sharingOutcomesOther,
+
+      sharingStory,
+      plumbumHope,
+      howFindOut,
+
+      // Legacy compatibility
+      whyApply,
+      communityNeeds,
+      writingOutcome,
+      events,
+      selectedEvents,
+      otherEvent,
+      eventPain,
+    };
+
+    const mailOptions = applyTemplate(user, applicationBody);
+    const confirmationTemplate =
+      applicationConfirmationTemplate(user);
+
+    // 3. Send applicant confirmation.
+    const confirmRes = await resend.emails.send(
+      confirmationTemplate
+    );
+
+    if (confirmRes?.error) {
+      console.error("CONFIRM EMAIL ERROR:", confirmRes.error);
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { applicationStatus: "EMAIL_FAILED" },
+      });
+
+      return res.status(502).json({
+        code: "APPLICATION_EMAIL_FAILED",
+        message: "Your account was created, but we couldn't send the confirmation email. Please contact us.",
+        user,
+      });
+    }
+
+    // 4. Send the application to Plumbum.
+    const applyRes = await resend.emails.send(mailOptions);
+
+    if (applyRes?.error) {
+      console.error("APPLY EMAIL ERROR:", applyRes.error);
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { applicationStatus: "EMAIL_FAILED" },
+      });
+
+      return res.status(502).json({
+        code: "APPLICATION_EMAIL_FAILED",
+        message: "Your account was created, but we couldn't deliver your application email. Please contact us.",
+        user,
+      });
+    }
+
+    // 5. Both emails succeeded. Mark application submitted.
+    user = await prisma.user.update({
+      where: { id: user.id },
+      data: { applicationStatus: "SUBMITTED" },
+    });
+
+    // 6. Optional push association. Never blocks application.
+    await associateDeviceToken({
+      token: deviceToken,
+      platform,
+      userId: user.id,
+      profileId: null,
+    });
+
+    // 7. Return the existing review link and response.
+    const params = new URLSearchParams({
+      applicantId: user.id,
+      action: "approve",
+      email: user.email || "",
+    });
+
+    const path = `/auth/review?${params.toString()}`;
+
+    return res.status(201).json({
+      path,
+      user,
+      message: "Applied Successfully!",
+    });
+  } catch (error) {
+    console.error("APPLICATION ERROR:", error);
+
+    // Do not delete a user who was successfully created.
+    if (user?.id) {
+      try {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { applicationStatus: "EMAIL_FAILED" },
+        });
+      } catch (updateError) {
+        console.error(
+          "FAILED TO UPDATE APPLICATION STATUS:",
+          updateError
+        );
+      }
+    }
+
+    if (
+      error?.code === "P2002" &&
+      error?.meta?.target === "User_email_key"
+    ) {
+      return res.status(409).json({
+        code: "APPLICATION_ALREADY_EXISTS",
+        message: "We already have an application from this email.",
+      });
+    }
+
+    if (error?.code === "P2025") {
+      return res.status(404).json({
+        code: "APPLICATION_NOT_FOUND",
+        message: "We couldn't complete your application. Please try again.",
+      });
+    }
+
+    return res.status(500).json({
+      code: "APPLICATION_ERROR",
+      message: "We couldn't submit your application right now. Please try again.",
+      ...(user?.id ? { userId: user.id } : {}),
+    });
+  }
+});
 router.post("/session", async (req, res) => {
-const {
-  email,
-  password,
-  identityToken,
-  idToken,
-  deviceToken,
-  platform,
-} = req.body;
+  const {
+    email,
+    password,
+    identityToken,
+    idToken,
+
+    // Optional push fields
+    deviceToken,
+    platform,
+  } = req.body || {};
 
   try {
     let user = null;
     let lookupEmail = email;
 
-    // =====================================================
-    // 🔵 GOOGLE LOGIN
-    // =====================================================
+    // ==========================================
+    // GOOGLE LOGIN
+    // ==========================================
     if (idToken) {
       const googleUser = await verifyGoogleIdToken(idToken);
 
       if (!googleUser?.sub || !googleUser?.email) {
-        return res.status(401).json({ message: "Invalid Google token." });
+        return res.status(401).json({
+          message: "Invalid Google token.",
+        });
       }
 
       lookupEmail = googleUser.email;
 
       user = await prisma.user.findFirst({
         where: { uId: googleUser.sub },
-        include: { profiles: { select: { id: true } } },
+        include: {
+          profiles: { select: { id: true } },
+        },
       });
 
       if (!user) {
         user = await prisma.user.findFirst({
           where: { email: googleUser.email },
-          include: { profiles: { select: { id: true } } },
+          include: {
+            profiles: { select: { id: true } },
+          },
         });
 
         if (user && !user.uId) {
           user = await prisma.user.update({
             where: { id: user.id },
             data: { uId: googleUser.sub },
-            include: { profiles: { select: { id: true } } },
+            include: {
+              profiles: { select: { id: true } },
+            },
           });
         }
       }
 
       if (!user) {
-        return res.status(404).json({ message: "No account found for this Google ID. Please apply first." });
+        return res.status(404).json({
+          message: "No account found for this Google ID. Please apply first.",
+        });
       }
     }
 
-else if (identityToken) {
-  console.log('🍎 APPLE LOGIN ATTEMPT');
-  console.log('identityToken (first 30):', identityToken?.slice(0, 30));
+    // ==========================================
+    // APPLE LOGIN
+    // ==========================================
+    else if (identityToken) {
+      let appleUser;
 
-  let appleUser;
-  try {
-    appleUser = await verifyAppleIdentityToken(identityToken);
+      try {
+        appleUser = await verifyAppleIdentityToken(identityToken);
+      } catch (error) {
+        console.error(
+          "APPLE TOKEN VERIFICATION FAILED:",
+          error.message
+        );
 
-  } catch (e) {
-    console.error('❌ verifyAppleIdentityToken FAILED:', e.message);
-    return res.status(401).json({ message: `Apple token verification failed: ${e.message}` });
-  }
+        return res.status(401).json({
+          message: `Apple token verification failed: ${error.message}`,
+        });
+      }
 
-  if (!appleUser?.sub) {
-    console.error('❌ No sub in appleUser');
-    return res.status(401).json({ message: "Invalid Apple token." });
-  }
+      if (!appleUser?.sub) {
+        return res.status(401).json({
+          message: "Invalid Apple token.",
+        });
+      }
 
-  user = await prisma.user.findFirst({
-    where: { uId: appleUser.sub },
-    include: { profiles: { select: { id: true } } },
-  });
-  console.log('sub lookup result:', user ? `found user ${user.id}` : 'no user found');
-
-  if (!user && appleUser.email) {
-    console.log('trying email fallback:', appleUser.email);
-    user = await prisma.user.findFirst({
-      where: { email: appleUser.email },
-      include: { profiles: { select: { id: true } } },
-    });
-    console.log('email lookup result:', user ? `found user ${user.id}` : 'no user found');
-
-    if (user && !user.uId) {
-      console.log('stamping sub onto user:', user.id);
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { uId: appleUser.sub },
-        include: { profiles: { select: { id: true } } },
+      user = await prisma.user.findFirst({
+        where: { uId: appleUser.sub },
+        include: {
+          profiles: { select: { id: true } },
+        },
       });
-    }
-  }
 
-  if (!user) {
-    console.error('❌ No user found for sub:', appleUser.sub, 'email:', appleUser.email);
-    return res.status(404).json({ message: "No account found for this Apple ID. Please apply first." });
-  }
-}
-    // =====================================================
-    // 📧 EMAIL/PASSWORD LOGIN
-    // =====================================================
+      if (!user && appleUser.email) {
+        user = await prisma.user.findFirst({
+          where: { email: appleUser.email },
+          include: {
+            profiles: { select: { id: true } },
+          },
+        });
+
+        if (user && !user.uId) {
+          user = await prisma.user.update({
+            where: { id: user.id },
+            data: { uId: appleUser.sub },
+            include: {
+              profiles: { select: { id: true } },
+            },
+          });
+        }
+      }
+
+      if (!user) {
+        return res.status(404).json({
+          message: "No account found for this Apple ID. Please apply first.",
+        });
+      }
+    }
+
+    // ==========================================
+    // EMAIL / PASSWORD LOGIN
+    // ==========================================
     if (!user && lookupEmail) {
       user = await prisma.user.findFirst({
         where: { email: lookupEmail },
-        include: { profiles: { select: { id: true } } },
+        include: {
+          profiles: { select: { id: true } },
+        },
       });
     }
 
-    // =====================================================
-    // 🔐 PASSWORD CHECK
-    // =====================================================
     if (password) {
       if (!user) {
-        return res.status(404).json({ message: "No account found with that email." });
+        return res.status(404).json({
+          message: "No account found with that email.",
+        });
       }
 
       if (!user.password) {
-        return res.status(409).json({ message: "This account uses Google or Apple login." });
+        return res.status(409).json({
+          message: "This account uses Google or Apple login.",
+        });
       }
 
       const valid = bcrypt.compareSync(password, user.password);
+
       if (!valid) {
-        return res.status(401).json({ message: "Incorrect password." });
+        return res.status(401).json({
+          message: "Incorrect password.",
+        });
       }
     }
 
-    // =====================================================
-    // 🚫 FINAL GUARDS
-    // =====================================================
+    // ==========================================
+    // FINAL AUTHENTICATION GUARDS
+    // ==========================================
     if (!user?.id) {
-      return res.status(404).json({ message: "No account found. Please apply first." });
+      return res.status(404).json({
+        message: "No account found. Please apply first.",
+      });
     }
-
- 
 
     if (!user.profiles?.length) {
-      return res.status(403).json({ message: "Account found but no profile exists. Please complete registration." });
+      return res.status(403).json({
+        message: "Account found but no profile exists. Please complete registration.",
+      });
     }
 
-    // =====================================================
-    // 🟢 UPDATE ACTIVITY
-    // =====================================================
+    // ==========================================
+    // UPDATE ACTIVITY
+    // ==========================================
     await prisma.profile.updateMany({
       where: { userId: user.id },
-      data: { lastActive: new Date(), isActive: true },
+      data: {
+        lastActive: new Date(),
+        isActive: true,
+      },
     });
 
     const freshUser = await prisma.user.update({
       where: { id: user.id },
       data: { lastLogin: new Date() },
-      include: { profiles: { select: { id: true } } },
+      include: {
+        profiles: { select: { id: true } },
+      },
     });
 
     const profileId = freshUser?.profiles?.[0]?.id;
 
     if (!profileId) {
-      return res.status(403).json({ message: "Profile missing. Please contact support." });
+      return res.status(403).json({
+        message: "Profile missing. Please contact support.",
+      });
     }
-const profile = await prisma.profile.findUnique({
-  where: {
-    id: profileId
-  },
-  include: {
-    user: {
-      select: {
-        lastLogin: true
-      }
-    },
 
-    location: true,
-
-    hashtag: {
+    // ==========================================
+    // LOAD PROFILE
+    // ==========================================
+    const profile = await prisma.profile.findUnique({
+      where: { id: profileId },
       include: {
-        hashtag: true
-      }
-    },
+        user: {
+          select: {
+            lastLogin: true,
+          },
+        },
 
-    profileToCollections: {
-      include: {
-        collection: {
+        location: true,
+
+        hashtag: {
           include: {
-            storyIdList: {
-              select: {
-                id: true,
-                storyId: true,
-                story: {
-                  select: {
-                    id: true,
-                    type: true,
-                    title: true,
-                    data: true,
-                    description: true
-                  }
-                }
-              }
-            },
+            hashtag: true,
+          },
+        },
 
-            childCollections: {
-              select: {
-                childCollection: {
+        profileToCollections: {
+          include: {
+            collection: {
+              include: {
+                storyIdList: {
                   select: {
                     id: true,
-                    type: true,
-                    title: true
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-});
+                    storyId: true,
+                    story: {
+                      select: {
+                        id: true,
+                        type: true,
+                        title: true,
+                        data: true,
+                        description: true,
+                      },
+                    },
+                  },
+                },
+
+                childCollections: {
+                  select: {
+                    childCollection: {
+                      select: {
+                        id: true,
+                        type: true,
+                        title: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
 
     if (!profile) {
-      return res.status(403).json({ message: "Profile could not be loaded." });
+      return res.status(403).json({
+        message: "Profile could not be loaded.",
+      });
     }
 
-// =====================================================
-// 📱 ASSOCIATE DEVICE TOKEN
-// =====================================================
-const cleanDeviceToken =
-  typeof deviceToken === "string" ? deviceToken.trim() : "";
-
-const cleanPlatform = ["ios", "android"].includes(platform)
-  ? platform
-  : null;
-
-if (cleanDeviceToken && cleanPlatform) {
-  try {
-    await prisma.deviceToken.upsert({
-      where: {
-        token: cleanDeviceToken,
-      },
-      create: {
-        token: cleanDeviceToken,
-        platform: cleanPlatform,
-        userId: freshUser.id,
-        profileId: profile.id,
-      },
-      update: {
-        platform: cleanPlatform,
-        userId: freshUser.id,
-        profileId: profile.id,
-      },
-    });
-
-    console.log("[SESSION] Device token associated:", {
+    // ==========================================
+    // OPTIONAL DEVICE ASSOCIATION
+    // Never blocks login.
+    // ==========================================
+    await associateDeviceToken({
+      token: deviceToken,
+      platform,
       userId: freshUser.id,
       profileId: profile.id,
-      platform: cleanPlatform,
     });
-  } catch (associationError) {
-    // Device association must never prevent login.
-    console.error(
-      "[SESSION] Device token association failed:",
-      associationError.message
-    );
-  }
-} else {
-  console.log("[SESSION] No valid device token supplied:", {
-    hasDeviceToken: Boolean(cleanDeviceToken),
-    platform,
-  });
-}
-    const termsCurrent = freshUser.termsVersion === CURRENT_TERMS_VERSION;
+
+    // ==========================================
+    // TERMS + SESSION TOKEN
+    // ==========================================
+    const termsCurrent =
+      freshUser.termsVersion === CURRENT_TERMS_VERSION;
 
     const token = jwt.sign(
-      { userId: freshUser.id, profileId: profile.id },
+      {
+        userId: freshUser.id,
+        profileId: profile.id,
+      },
       process.env.JWT_SECRET
     );
- return res.json({ token, profile, termsCurrent });
+
+    return res.json({
+      token,
+      profile,
+      termsCurrent,
+    });
   } catch (error) {
     console.error("SESSION ERROR:", error);
 
     if (error.name === "TokenExpiredError") {
-      return res.status(401).json({ message: "Session expired. Please log in again." });
-    }
-    if (error.name === "JsonWebTokenError") {
-      return res.status(401).json({ message: "Invalid token." });
+      return res.status(401).json({
+        message: "Session expired. Please log in again.",
+      });
     }
 
-    return res.status(500).json({ message: "Unable to log in. Please try again." });
+    if (error.name === "JsonWebTokenError") {
+      return res.status(401).json({
+        message: "Invalid token.",
+      });
+    }
+
+    return res.status(500).json({
+      message: "Unable to log in. Please try again.",
+    });
   }
 });
+// router.post("/session", async (req, res) => {
+// const {
+//   email,
+//   password,
+//   identityToken,
+//   idToken,
+//   deviceToken,
+//   platform,
+// } = req.body;
+
+//   try {
+//     let user = null;
+//     let lookupEmail = email;
+
+//     // =====================================================
+//     // 🔵 GOOGLE LOGIN
+//     // =====================================================
+//     if (idToken) {
+//       const googleUser = await verifyGoogleIdToken(idToken);
+
+//       if (!googleUser?.sub || !googleUser?.email) {
+//         return res.status(401).json({ message: "Invalid Google token." });
+//       }
+
+//       lookupEmail = googleUser.email;
+
+//       user = await prisma.user.findFirst({
+//         where: { uId: googleUser.sub },
+//         include: { profiles: { select: { id: true } } },
+//       });
+
+//       if (!user) {
+//         user = await prisma.user.findFirst({
+//           where: { email: googleUser.email },
+//           include: { profiles: { select: { id: true } } },
+//         });
+
+//         if (user && !user.uId) {
+//           user = await prisma.user.update({
+//             where: { id: user.id },
+//             data: { uId: googleUser.sub },
+//             include: { profiles: { select: { id: true } } },
+//           });
+//         }
+//       }
+
+//       if (!user) {
+//         return res.status(404).json({ message: "No account found for this Google ID. Please apply first." });
+//       }
+//     }
+
+// else if (identityToken) {
+//   console.log('🍎 APPLE LOGIN ATTEMPT');
+//   console.log('identityToken (first 30):', identityToken?.slice(0, 30));
+
+//   let appleUser;
+//   try {
+//     appleUser = await verifyAppleIdentityToken(identityToken);
+
+//   } catch (e) {
+//     console.error('❌ verifyAppleIdentityToken FAILED:', e.message);
+//     return res.status(401).json({ message: `Apple token verification failed: ${e.message}` });
+//   }
+
+//   if (!appleUser?.sub) {
+//     console.error('❌ No sub in appleUser');
+//     return res.status(401).json({ message: "Invalid Apple token." });
+//   }
+
+//   user = await prisma.user.findFirst({
+//     where: { uId: appleUser.sub },
+//     include: { profiles: { select: { id: true } } },
+//   });
+//   console.log('sub lookup result:', user ? `found user ${user.id}` : 'no user found');
+
+//   if (!user && appleUser.email) {
+//     console.log('trying email fallback:', appleUser.email);
+//     user = await prisma.user.findFirst({
+//       where: { email: appleUser.email },
+//       include: { profiles: { select: { id: true } } },
+//     });
+//     console.log('email lookup result:', user ? `found user ${user.id}` : 'no user found');
+
+//     if (user && !user.uId) {
+//       console.log('stamping sub onto user:', user.id);
+//       user = await prisma.user.update({
+//         where: { id: user.id },
+//         data: { uId: appleUser.sub },
+//         include: { profiles: { select: { id: true } } },
+//       });
+//     }
+//   }
+
+//   if (!user) {
+//     console.error('❌ No user found for sub:', appleUser.sub, 'email:', appleUser.email);
+//     return res.status(404).json({ message: "No account found for this Apple ID. Please apply first." });
+//   }
+// }
+//     // =====================================================
+//     // 📧 EMAIL/PASSWORD LOGIN
+//     // =====================================================
+//     if (!user && lookupEmail) {
+//       user = await prisma.user.findFirst({
+//         where: { email: lookupEmail },
+//         include: { profiles: { select: { id: true } } },
+//       });
+//     }
+
+//     // =====================================================
+//     // 🔐 PASSWORD CHECK
+//     // =====================================================
+//     if (password) {
+//       if (!user) {
+//         return res.status(404).json({ message: "No account found with that email." });
+//       }
+
+//       if (!user.password) {
+//         return res.status(409).json({ message: "This account uses Google or Apple login." });
+//       }
+
+//       const valid = bcrypt.compareSync(password, user.password);
+//       if (!valid) {
+//         return res.status(401).json({ message: "Incorrect password." });
+//       }
+//     }
+
+//     // =====================================================
+//     // 🚫 FINAL GUARDS
+//     // =====================================================
+//     if (!user?.id) {
+//       return res.status(404).json({ message: "No account found. Please apply first." });
+//     }
+
+ 
+
+//     if (!user.profiles?.length) {
+//       return res.status(403).json({ message: "Account found but no profile exists. Please complete registration." });
+//     }
+
+//     // =====================================================
+//     // 🟢 UPDATE ACTIVITY
+//     // =====================================================
+//     await prisma.profile.updateMany({
+//       where: { userId: user.id },
+//       data: { lastActive: new Date(), isActive: true },
+//     });
+
+//     const freshUser = await prisma.user.update({
+//       where: { id: user.id },
+//       data: { lastLogin: new Date() },
+//       include: { profiles: { select: { id: true } } },
+//     });
+
+//     const profileId = freshUser?.profiles?.[0]?.id;
+
+//     if (!profileId) {
+//       return res.status(403).json({ message: "Profile missing. Please contact support." });
+//     }
+// const profile = await prisma.profile.findUnique({
+//   where: {
+//     id: profileId
+//   },
+//   include: {
+//     user: {
+//       select: {
+//         lastLogin: true
+//       }
+//     },
+
+//     location: true,
+
+//     hashtag: {
+//       include: {
+//         hashtag: true
+//       }
+//     },
+
+//     profileToCollections: {
+//       include: {
+//         collection: {
+//           include: {
+//             storyIdList: {
+//               select: {
+//                 id: true,
+//                 storyId: true,
+//                 story: {
+//                   select: {
+//                     id: true,
+//                     type: true,
+//                     title: true,
+//                     data: true,
+//                     description: true
+//                   }
+//                 }
+//               }
+//             },
+
+//             childCollections: {
+//               select: {
+//                 childCollection: {
+//                   select: {
+//                     id: true,
+//                     type: true,
+//                     title: true
+//                   }
+//                 }
+//               }
+//             }
+//           }
+//         }
+//       }
+//     }
+//   }
+// });
+
+//     if (!profile) {
+//       return res.status(403).json({ message: "Profile could not be loaded." });
+//     }
+
+// // =====================================================
+// // 📱 ASSOCIATE DEVICE TOKEN
+// // =====================================================
+// const cleanDeviceToken =
+//   typeof deviceToken === "string" ? deviceToken.trim() : "";
+
+// const cleanPlatform = ["ios", "android"].includes(platform)
+//   ? platform
+//   : null;
+
+// if (cleanDeviceToken && cleanPlatform) {
+//   try {
+//     await prisma.deviceToken.upsert({
+//       where: {
+//         token: cleanDeviceToken,
+//       },
+//       create: {
+//         token: cleanDeviceToken,
+//         platform: cleanPlatform,
+//         userId: freshUser.id,
+//         profileId: profile.id,
+//       },
+//       update: {
+//         platform: cleanPlatform,
+//         userId: freshUser.id,
+//         profileId: profile.id,
+//       },
+//     });
+
+//     console.log("[SESSION] Device token associated:", {
+//       userId: freshUser.id,
+//       profileId: profile.id,
+//       platform: cleanPlatform,
+//     });
+//   } catch (associationError) {
+//     // Device association must never prevent login.
+//     console.error(
+//       "[SESSION] Device token association failed:",
+//       associationError.message
+//     );
+//   }
+// } else {
+//   console.log("[SESSION] No valid device token supplied:", {
+//     hasDeviceToken: Boolean(cleanDeviceToken),
+//     platform,
+//   });
+// }
+//     const termsCurrent = freshUser.termsVersion === CURRENT_TERMS_VERSION;
+
+//     const token = jwt.sign(
+//       { userId: freshUser.id, profileId: profile.id },
+//       process.env.JWT_SECRET
+//     );
+//  return res.json({ token, profile, termsCurrent });
+//   } catch (error) {
+//     console.error("SESSION ERROR:", error);
+
+//     if (error.name === "TokenExpiredError") {
+//       return res.status(401).json({ message: "Session expired. Please log in again." });
+//     }
+//     if (error.name === "JsonWebTokenError") {
+//       return res.status(401).json({ message: "Invalid token." });
+//     }
+
+//     return res.status(500).json({ message: "Unable to log in. Please try again." });
+//   }
+// });
 
 router.post("/resend-profile-setup", async (req, res) => {
   try {
