@@ -1,5 +1,4 @@
-
-//  // scripts/deleteUserData.js
+// // scripts/deleteUserData.js
 
 // const prisma = require("../db");
 // const { algoliasearch } = require("algoliasearch");
@@ -23,11 +22,19 @@
 
 // const OBJECT_ID_REGEX = /^[a-fA-F0-9]{24}$/;
 
-// const args = process.argv.slice(2);
+// // --------------------------------------------------
+// // TARGET USERS
+// // --------------------------------------------------
 
-// const targetId = args.find(
-//   (arg) => !arg.startsWith("--")
-// );
+// // const TARGET_USER_IDS = [
+// //   "6b1ee48e629b5f1862937dde",
+
+// // ];
+// const TARGET_USER_IDS =  [
+// "6b27c6671e4150dfe68acdad",
+// "6b27c6671e4150dfe68acdad",
+// "6b1ee48e629b5f1862937dde"]
+// const args = process.argv.slice(2);
 
 // const confirmed = args.includes("--confirm");
 
@@ -55,7 +62,7 @@
 // function requireValidId(id) {
 //   if (!id || !OBJECT_ID_REGEX.test(id)) {
 //     throw new Error(
-//       "Provide a valid 24-character MongoDB ObjectId."
+//       `Invalid ID: ${id}. Provide a valid 24-character MongoDB ObjectId.`
 //     );
 //   }
 // }
@@ -168,16 +175,10 @@
 // }
 
 // // --------------------------------------------------
-// // MAIN
+// // DELETE ONE USER
 // // --------------------------------------------------
 
-// async function main() {
-//   // Allow recovery without supplying a target ID.
-//   if (retryManifest) {
-//     await retryAlgoliaCleanup();
-//     return;
-//   }
-
+// async function deleteUserData(targetId, confirmed) {
 //   requireValidId(targetId);
 
 //   log(`Looking up ID: ${targetId}`);
@@ -352,6 +353,7 @@
 //     console.log("=================================");
 
 //     console.log({
+//       targetId,
 //       userId,
 //       profileIds,
 //       storyCount: storyIds.length,
@@ -362,19 +364,20 @@
 //     console.log("\nTo permanently delete, run:");
 
 //     console.log(
-//       `node scripts/deleteUserData.js ${targetId} --confirm`
+//       "node scripts/deleteUserData.js --confirm"
 //     );
 
 //     return;
 //   }
 
-// // node scripts/deleteUserData.js [userID] --confirm    .  `
+//   // --------------------------------------------------
+//   // 6. VALIDATE CONFIGURATION
+//   // --------------------------------------------------
 
-//   // Validate before touching the database.
 //   ensureAlgoliaConfig();
 
 //   // --------------------------------------------------
-//   // 6. CREATE RECOVERY MANIFEST
+//   // 7. CREATE RECOVERY MANIFEST
 //   // --------------------------------------------------
 
 //   const manifestPath = path.join(
@@ -398,7 +401,7 @@
 //   log(`Recovery manifest created: ${manifestPath}`);
 
 //   // --------------------------------------------------
-//   // 7. DELETE COMMENTS AND HASHTAG RELATIONS
+//   // 8. DELETE COMMENTS AND HASHTAG RELATIONS
 //   // --------------------------------------------------
 
 //   if (profileIds.length) {
@@ -407,11 +410,13 @@
 //       {
 //         OR: [
 //           ...(allCommentIds.size
-//             ? [{
-//                 commentId: {
-//                   in: [...allCommentIds],
+//             ? [
+//                 {
+//                   commentId: {
+//                     in: [...allCommentIds],
+//                   },
 //                 },
-//               }]
+//               ]
 //             : []),
 //           {
 //             profileId: { in: profileIds },
@@ -432,13 +437,20 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 8. DELETE PROFILE RELATIONSHIPS
+//   // 9. DELETE PROFILE RELATIONSHIPS
 //   // --------------------------------------------------
 
 //   if (profileIds.length) {
-//     await deleteMany("photo",{OR:[
-//    {profileId:{in:profileIds}}
-//     ]})
+//     await deleteMany(
+//       "photo",
+//       {
+//         OR: [
+//           { profileId: { in: profileIds } },
+//         ],
+//       },
+//       "Photos"
+//     );
+
 //     await deleteMany(
 //       "report",
 //       {
@@ -586,7 +598,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 9. DELETE REFERENCES TO OWNED STORIES
+//   // 10. DELETE REFERENCES TO OWNED STORIES
 //   // --------------------------------------------------
 
 //   if (storyIds.length) {
@@ -640,7 +652,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 10. DELETE REFERENCES TO OWNED COLLECTIONS
+//   // 11. DELETE REFERENCES TO OWNED COLLECTIONS
 //   // --------------------------------------------------
 
 //   if (collectionIds.length) {
@@ -705,7 +717,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 11. CLEAN UP NOTIFICATIONS
+//   // 12. CLEAN UP NOTIFICATIONS
 //   // --------------------------------------------------
 
 //   const deletedEntityIds = [
@@ -760,7 +772,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 12. DELETE OWNED STORIES
+//   // 13. DELETE OWNED STORIES
 //   // --------------------------------------------------
 
 //   if (storyIds.length) {
@@ -774,7 +786,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 13. DELETE OWNED COLLECTIONS
+//   // 14. DELETE OWNED COLLECTIONS
 //   // --------------------------------------------------
 
 //   if (collectionIds.length) {
@@ -788,7 +800,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 14. DELETE USER REFERRALS AND GROUP MEMBERSHIPS
+//   // 15. DELETE USER REFERRALS AND GROUP MEMBERSHIPS
 //   // --------------------------------------------------
 
 //   if (userId) {
@@ -854,7 +866,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 15. DELETE PROFILES
+//   // 16. DELETE PROFILES
 //   // --------------------------------------------------
 
 //   if (profileIds.length) {
@@ -868,7 +880,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 16. DELETE USER
+//   // 17. DELETE USER
 //   // --------------------------------------------------
 
 //   if (userId) {
@@ -882,7 +894,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 17. MARK DATABASE CLEANUP COMPLETE
+//   // 18. MARK DATABASE CLEANUP COMPLETE
 //   // --------------------------------------------------
 
 //   manifest.databaseCompleted = true;
@@ -893,7 +905,7 @@
 //   log("Database cleanup completed.");
 
 //   // --------------------------------------------------
-//   // 18. DELETE ALGOLIA RECORDS
+//   // 19. DELETE ALGOLIA RECORDS
 //   // --------------------------------------------------
 
 //   try {
@@ -926,7 +938,7 @@
 //   }
 
 //   // --------------------------------------------------
-//   // 19. COMPLETE
+//   // 20. COMPLETE
 //   // --------------------------------------------------
 
 //   console.log("\n=================================");
@@ -934,6 +946,7 @@
 //   console.log("=================================");
 
 //   console.log({
+//     targetId,
 //     userId,
 //     profilesDeleted: profileIds.length,
 //     storiesDeleted: storyIds.length,
@@ -942,6 +955,69 @@
 //     algolia: "cleaned",
 //   });
 // }
+
+// // --------------------------------------------------
+// // EXECUTION
+// // --------------------------------------------------
+
+// async function main() {
+//   // Allow Algolia recovery without processing the ID array.
+//   if (retryManifest) {
+//     await retryAlgoliaCleanup();
+//     return;
+//   }
+
+//   // Remove duplicate IDs and trim accidental whitespace.
+//   const userIds = [
+//     ...new Set(
+//       TARGET_USER_IDS.map((id) => String(id).trim())
+//     ),
+//   ];
+
+//   if (!userIds.length) {
+//     throw new Error(
+//       "No user IDs provided in TARGET_USER_IDS."
+//     );
+//   }
+
+//   // Validate EVERY ID before deleting any user data.
+//   userIds.forEach(requireValidId);
+
+//   log(`Users queued: ${userIds.length}`);
+//   log(
+//     `Mode: ${confirmed ? "CONFIRMED DELETION" : "DRY RUN"}`
+//   );
+
+//   // Process sequentially.
+//   // If one user fails, stop the batch.
+//   for (let i = 0; i < userIds.length; i++) {
+//     const targetId = userIds[i];
+
+//     console.log("\n=================================");
+//     console.log(`PROCESSING USER ${i + 1}/${userIds.length}`);
+//     console.log(`ID: ${targetId}`);
+//     console.log("=================================");
+
+//     await deleteUserData(targetId, confirmed);
+//   }
+
+//   console.log("\n=================================");
+//   console.log("ALL USER PROCESSES COMPLETED");
+//   console.log("=================================");
+// }
+
+// // --------------------------------------------------
+// // COMMANDS
+// // --------------------------------------------------
+
+// // 1. DRY RUN: inspect every user; nothing is deleted.
+// //    node scripts/deleteUserData.js
+
+// // 2. PERMANENTLY DELETE every ID in TARGET_USER_IDS.
+// //    node scripts/deleteUserData.js --confirm
+
+// // 3. RETRY failed Algolia cleanup from a manifest.
+// //    node scripts/deleteUserData.js --retry-algolia="path/to/manifest.json"
 
 // // --------------------------------------------------
 // // EXECUTION
