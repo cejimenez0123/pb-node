@@ -1,7 +1,7 @@
 
 const prisma = require("../db");
 const findProfile = require("./findProfile");
-
+const {isReservedUsername }= require("../utils/normalizeUsername")
 module.exports = async function createNewProfileForUser({
   username,
   selfStatement,
