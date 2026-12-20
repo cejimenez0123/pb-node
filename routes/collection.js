@@ -863,7 +863,7 @@ module.exports = function (authMiddleware){
         res.json({collections:collections})}
     
 }catch(error){
-    res.json({error})
+    res.status(error.status || 500).json({ error: error.message });
 }})
     router.get("/:id/recommendations",async (req,res)=>{
         try{
@@ -987,7 +987,7 @@ const recommendations = await getRecommendedCollections(req.params.id)
 
         res.status(200).json({data:collections})
         }catch(error){
-            res.json({error})
+            res.status(error.status || 500).json({ error: error.message });
         }
 
 
@@ -2380,7 +2380,7 @@ const otherCols = libraries.filter(book=>book.priority<90)
 
         res.json({books:[...adminCols,...otherCols]})
     }catch(error){
-        res.json({error})
+        res.status(error.status || 500).json({ error: error.message });
     }
     })
     router.get("/:id",async (req,res)=>{
@@ -2391,8 +2391,8 @@ const otherCols = libraries.filter(book=>book.priority<90)
        
         res.status(200).json({collection:collection})
     }catch(error){
-        console.log(error)
-        res.json({error})
+      res.status(error.status || 500).json({ error: error.message });
+       
     }
     })
  
@@ -2565,7 +2565,7 @@ try{
         res.json({collections})
     }catch(error){
         console.log(error)
-        res.json({error})
+        res.status(error.status || 500).json({ error: error.message });
     }
 })
 router.get("/:id/collection/public",async (req,res)=>{
@@ -2634,7 +2634,7 @@ try{
     }
 }catch(error){
     console.log(error)
-    res.json({error})
+    res.status(error.status || 500).json({ error: error.message });
 }
 })
 
@@ -2932,7 +2932,7 @@ res.json({message:"Already Deleted"})
 
 }catch(error){
 console.log(error)
-        res.json({error})
+        res.status(error.status || 500).json({ error: error.message });
 }})
 
 
@@ -2967,7 +2967,7 @@ router.delete("/storyToCol/:stId",authMiddleware,async (req,res)=>{
     res.json({collection,story:stc.story,message:"Deleted Successfully"})
 }catch(error){
 
-    res.json({error})
+res.status(error.status || 500).json({ error: error.message });
 }
 
 })
@@ -3023,8 +3023,7 @@ router.delete("/storyToCol/:stId",authMiddleware,async (req,res)=>{
     })
         res.status(202).json({message:"success"})
     }catch(error){
-        console.log(error)
-        res.json({error})
+    res.status(error.status || 500).json({ error: error.message });
     }
     })
     const canEditCollection = (collection, profileId) => {
@@ -3925,7 +3924,7 @@ objectID:data.id
     // })
         res.json({collection:data})
     }catch(error){
-        res.json({error})
+        res.status(error.status || 500).json({ error: error.message });
     }
     })
     router.get(
@@ -4342,7 +4341,7 @@ objectID:data.id
     
     }catch(error){
         console.log(error)
-        res.json({error})
+        res.status(error.status || 500).json({ error: error.message });
     }
     })
     

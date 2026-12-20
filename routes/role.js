@@ -874,30 +874,7 @@ router.delete("/story/:id", authMiddleware, async (req, res) => {
   }
 });
 
-//     router.delete("/collection/:id",authMiddleware,async(req,res)=>{
-     
-// try{
-//        let data = await prisma.roleToCollection.delete({where:{id:req.params.id},include:{
-//     profile:true,
-//     collection:true}
-//        })
-//         res.json({message:"Deleted Successfully"})
 
-// }catch(err){
-    
-//     res.status(409).json({error:err})
-// }
-//     })
-    // router.delete("/story/:id",authMiddleware,async(req,res)=>{
-    //     try{
-
-    //      await prisma.roleToStory.delete({where:{id:req.params.id}})
-  
-    //       res.json({message:"Deleted Succesfully"})
-    //     }catch(err){
-    //         res.status(409).json({error:err})
-    //     }
-    //   })
       router.patch("/collection/:id",authMiddleware,async(req,res)=>{
      
         try{
