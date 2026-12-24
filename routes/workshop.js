@@ -2,9 +2,9 @@ const express = require('express');
 const prisma = require("../db");
 const router = express.Router()
 const{ generate} =require("random-words");
-const shuffle = require('../utils/shuffle');
+
 const notifyUser  = require('../utils/notifyUser');
-const sendNotification = require('../utils/sendNotifications');
+const sendNotification = require('../utils/sendNotification.js');
 const Paths = require('../utils/Paths');
 const haversineDistance = require('../utils/haversineDistance');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles');

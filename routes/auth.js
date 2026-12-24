@@ -8,7 +8,7 @@ const applicationConfirmationTemplate = require("../html/applicationConfirmation
 const createApprovalToken = require("../utils/createApprovalToken");
 const approvalTemplate = require("../html/approvalTemplate");
 const admin = require("../google/firebaseAdmin");
-
+const sendNotification = require('../utils/sendNotification.js');
 const feedbackTemplate = require('../html/feedbackTemplate');
 const applyTemplate = require('../html/applyTemplate');
 const { Resend } = require('resend');

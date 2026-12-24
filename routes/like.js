@@ -1,9 +1,8 @@
 const express = require('express');
 const prisma = require("../db");
-const generateMongoId = require("./generateMongoId");
 const notifyUser = require('../utils/notifyUser');
 const Paths = require('../utils/Paths');
-const sendNotification = require('../utils/sendNotifications');
+const sendNotification = require('../utils/sendNotification.js');
 const router = express.Router()
 
 module.exports = function (authMiddleware){

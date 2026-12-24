@@ -4,7 +4,7 @@ const router = express.Router()
 const getStory = require('../utils/getstory');
 const notifyUser = require('../utils/notifyUser');
 const Paths = require('../utils/Paths');
-const sendNotification = require('../utils/sendNotifications');
+const sendNotification = require('../utils/sendNotification.js');
 
 module.exports = function (authMiddleware){
     router.get("/collection/:id",authMiddleware,async(req,res)=>{

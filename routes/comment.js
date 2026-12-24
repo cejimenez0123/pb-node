@@ -6,8 +6,7 @@ const Paths = require('../utils/Paths');
 const attachBlockedProfiles = require('../middleware/attechBlockedProfiles');
 const optionalAuth = require('../middleware/optionalAuth');
 const checkContent = require('../utils/checkContent.js');
-const sendNotification = require('../utils/sendNotifications.js');
-
+const sendNotification = require('../utils/sendNotification.js');
 const router = express.Router();
 
 module.exports = function (authMiddleware) {

@@ -1,6 +1,6 @@
 const cron = require('node-cron');
 const prisma = require('../db');
-const sendNotification = require('../utils/sendNotifications');
+const sendNotification = require('../utils/sendNotification.js');
 const Paths = require('../utils/Paths');
 
 const SPRINT_SLOTS = {
